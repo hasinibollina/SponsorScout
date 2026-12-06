@@ -1,0 +1,161 @@
+@import "tailwindcss";
+
+:root {
+  --background: #ffffff;
+  --foreground: #171717;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #0a0a0a;
+    --foreground: #ededed;
+  }
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: Arial, Helvetica, sans-serif;
+}
+
+/* SponsorScout 3D discovery engine animations */
+
+@keyframes orbit-one {
+  from {
+    transform: rotateX(65deg) rotateZ(-20deg);
+  }
+  to {
+    transform: rotateX(65deg) rotateZ(340deg);
+  }
+}
+
+@keyframes orbit-two {
+  from {
+    transform: rotateX(65deg) rotateZ(35deg);
+  }
+  to {
+    transform: rotateX(65deg) rotateZ(-325deg);
+  }
+}
+
+@keyframes orbit-vertical {
+  from {
+    transform: rotateY(68deg) rotateZ(25deg);
+  }
+  to {
+    transform: rotateY(68deg) rotateZ(385deg);
+  }
+}
+
+@keyframes scanner {
+  0%, 100% {
+    opacity: 0.25;
+    transform: translateY(-65px) scaleX(0.75);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(65px) scaleX(1);
+  }
+}
+
+@keyframes float-node {
+  0%, 100% {
+    translate: 0 0;
+  }
+  50% {
+    translate: 0 -12px;
+  }
+}
+
+@keyframes core-glow {
+  0%, 100% {
+    box-shadow: 0 0 35px rgba(183, 53, 45, 0.2);
+  }
+  50% {
+    box-shadow: 0 0 75px rgba(183, 53, 45, 0.5);
+  }
+}
+
+.orbit-one {
+  animation: orbit-one 28s linear infinite;
+}
+
+.orbit-two {
+  animation: orbit-two 35s linear infinite;
+}
+
+.orbit-vertical {
+  animation: orbit-vertical 30s linear infinite;
+}
+
+.scanner-beam {
+  animation: scanner 4s ease-in-out infinite;
+}
+
+.float-node {
+  animation: float-node 4s ease-in-out infinite;
+}
+
+.core-glow {
+  animation: core-glow 3s ease-in-out infinite;
+}
+@keyframes signal-pulse {
+  0%, 100% {
+    transform: scale(0.8);
+    opacity: 0.5;
+    box-shadow: 0 0 5px 2px rgba(214, 90, 80, 0.3);
+  }
+  50% {
+    transform: scale(1.5);
+    opacity: 1;
+    box-shadow: 0 0 18px 7px rgba(214, 90, 80, 0.7);
+  }
+}
+
+.signal-pulse {
+  animation: signal-pulse 2s ease-in-out infinite;
+}
+
+.signal-pulse-delayed {
+  animation: signal-pulse 2s ease-in-out infinite;
+  animation-delay: 1s;
+}
+.engine-tilt {
+  perspective: 1000px;
+  transform-style: preserve-3d;
+  transition: transform 0.15s ease-out;
+  will-change: transform;
+}
+
+@media (hover: hover) {
+  .engine-tilt:hover {
+    transform: rotateY(-8deg) rotateX(5deg) scale(1.02);
+  }
+}
+/* 3D Button Hover Effect */
+.button-3d {
+  position: relative;
+  transform: perspective(600px) translateZ(0);
+  transition:
+    transform 0.25s ease,
+    box-shadow 0.25s ease,
+    background-color 0.25s ease;
+}
+
+.button-3d:hover {
+  transform: perspective(600px) translateY(-5px) translateZ(12px);
+  box-shadow:
+    0 10px 25px rgba(183, 53, 45, 0.25),
+    0 0 15px rgba(214, 90, 80, 0.15);
+}
+
+.button-3d:active {
+  transform: perspective(600px) translateY(-1px) scale(0.98);
+}
