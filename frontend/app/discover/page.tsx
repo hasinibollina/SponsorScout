@@ -57,7 +57,7 @@ async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
 
   try {
     const response = await fetch(
-      "http://localhost:5000/api/sponsors/discover",
+  `${process.env.NEXT_PUBLIC_API_URL}/api/sponsors/discover`,
       {
         method: "POST",
         headers: {
