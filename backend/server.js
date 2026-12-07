@@ -2,7 +2,7 @@
 const express = require("express");
 const cors = require("cors");
 require("dotenv").config();
-const { searchSponsors } = require("./services/tavilyService");
+const { searchSponsors } = require("./services/tavilyservice");
 const { analyzeWithGemini } = require("./services/geminiservice");
 const { discoverSponsors } = require("./agent/sponsorgraph");
 
