@@ -9,6 +9,15 @@ const { discoverSponsors } = require("./agent/sponsorgraph");
 
 const app = express();
 
+console.log(
+  "Tavily API key loaded:",
+  Boolean(process.env.TAVILY_API_KEY)
+);
+
+// Middleware
+app.use(cors());
+app.use(express.json());
+
 // Middleware
 app.use(cors());
 app.use(express.json());
