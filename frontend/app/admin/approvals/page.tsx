@@ -20,10 +20,12 @@ type Approval = {
 
 export default function AdminApprovalsPage() {
   const router = useRouter();
+
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [loading, setLoading] = useState(true);
   const [processing, setProcessing] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
 
   const loadApprovals = useCallback(async () => {
     setError("");
@@ -72,29 +74,74 @@ export default function AdminApprovalsPage() {
   ) {
     setProcessing(approvalId);
     setError("");
+    setSuccess("");
 
-    const { data: authData } = await supabase.auth.getUser();
+    const approval = approvals.find(
+      (item) => item.id === approvalId
+    );
 
-    if (!authData.user) {
+    if (!approval) {
+      setProcessing(null);
+      setError("Approval request not found.");
+      return;
+    }
+
+    const { data: authData, error: authError } =
+      await supabase.auth.getUser();
+
+    if (authError || !authData.user) {
+      setProcessing(null);
       router.replace("/login");
       return;
     }
 
-    const { error: updateError } = await supabase
-      .from("approval_requests")
-      .update({
-        status: decision,
-        reviewed_by: authData.user.id,
-        reviewed_at: new Date().toISOString(),
-      })
-      .eq("id", approvalId)
-      .eq("status", "pending");
+    let updateError = null;
+
+    if (approval.action_type === "sponsor_claim") {
+      // Securely approve/reject and assign the sponsor.
+      const { error } = await supabase.rpc(
+        "review_sponsor_claim",
+        {
+          p_approval_id: approvalId,
+          p_decision: decision,
+        }
+      );
+
+      updateError = error;
+    } else {
+      // Existing email draft approval functionality.
+      const { error } = await supabase
+        .from("approval_requests")
+        .update({
+          status: decision,
+          reviewed_by: authData.user.id,
+          reviewed_at: new Date().toISOString(),
+        })
+        .eq("id", approvalId)
+        .eq("status", "pending");
+
+      updateError = error;
+    }
 
     setProcessing(null);
 
     if (updateError) {
       setError(updateError.message);
       return;
+    }
+
+    if (approval.action_type === "sponsor_claim") {
+      setSuccess(
+        decision === "approved"
+          ? "Sponsor claim approved. The sponsor has been assigned to the requesting employee."
+          : "Sponsor claim rejected."
+      );
+    } else {
+      setSuccess(
+        decision === "approved"
+          ? "Communication draft approved."
+          : "Communication draft rejected."
+      );
     }
 
     await loadApprovals();
@@ -134,12 +181,12 @@ export default function AdminApprovalsPage() {
         </p>
 
         <h1 className="mt-2 text-3xl font-bold">
-          Outreach Approvals
+          Admin Approvals
         </h1>
 
         <p className="mt-3 text-gray-400">
-          Review employee-submitted communication drafts before any
-          external communication is sent.
+          Review employee sponsor claims and communication drafts
+          before any external communication is sent.
         </p>
 
         {error && (
@@ -148,8 +195,17 @@ export default function AdminApprovalsPage() {
           </div>
         )}
 
+        {success && (
+          <div className="mt-6 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-4 text-sm text-emerald-300">
+            {success}
+          </div>
+        )}
+
         <div className="mt-10 flex items-center justify-between">
-          <h2 className="text-xl font-semibold">Pending requests</h2>
+          <h2 className="text-xl font-semibold">
+            Pending requests
+          </h2>
+
           <span className="rounded-full bg-[#B7352D]/20 px-3 py-1 text-sm text-red-300">
             {approvals.length} pending
           </span>
@@ -160,76 +216,132 @@ export default function AdminApprovalsPage() {
             <h3 className="text-lg font-semibold">
               No pending approvals
             </h3>
+
             <p className="mt-2 text-sm text-gray-400">
-              New employee-submitted drafts will appear here.
+              New employee requests will appear here.
             </p>
           </div>
         ) : (
           <div className="mt-6 space-y-5">
-            {approvals.map((approval) => (
-              <article
-                key={approval.id}
-                className="rounded-xl border border-white/10 bg-[#191919] p-6"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <span className="text-sm font-semibold text-[#E15A50]">
-                    {approval.action_type.replaceAll("_", " ").toUpperCase()}
-                  </span>
-                  <span className="text-xs text-gray-500">
-                    {new Date(approval.created_at).toLocaleString()}
-                  </span>
-                </div>
+            {approvals.map((approval) => {
+              const isClaim =
+                approval.action_type === "sponsor_claim";
 
-                <div className="mt-5 space-y-3 text-sm">
-                  <p>
-                    <span className="text-gray-400">Recipient: </span>
-                    {approval.recipient_email || "Not specified"}
-                  </p>
+              return (
+                <article
+                  key={approval.id}
+                  className="rounded-xl border border-white/10 bg-[#191919] p-6"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-sm font-semibold text-[#E15A50]">
+                      {isClaim
+                        ? "SPONSOR OWNERSHIP REQUEST"
+                        : approval.action_type
+                            .replaceAll("_", " ")
+                            .toUpperCase()}
+                    </span>
 
-                  <p>
-                    <span className="text-gray-400">Subject: </span>
-                    {approval.subject || "No subject"}
-                  </p>
+                    <span className="text-xs text-gray-500">
+                      {new Date(
+                        approval.created_at
+                      ).toLocaleString()}
+                    </span>
+                  </div>
 
-                  <p>
-                    <span className="text-gray-400">Sponsor ID: </span>
-                    {approval.sponsor_id}
-                  </p>
+                  {isClaim && (
+                    <div className="mt-4 rounded-lg border border-amber-500/20 bg-amber-500/5 p-3">
+                      <p className="text-sm text-amber-300">
+                        An employee wants to take ownership of
+                        this sponsor. Approving assigns it
+                        exclusively to that employee.
+                      </p>
+                    </div>
+                  )}
 
-                  <p>
-                    <span className="text-gray-400">Requested by: </span>
-                    {approval.requested_by}
-                  </p>
-                </div>
+                  <div className="mt-5 space-y-3 text-sm">
+                    <p>
+                      <span className="text-gray-400">
+                        Request type:{" "}
+                      </span>
+                      {isClaim
+                        ? "Sponsor claim"
+                        : "Communication draft"}
+                    </p>
 
-                <div className="mt-5 rounded-lg bg-[#101010] p-4">
-                  <p className="mb-2 text-xs font-semibold text-gray-400">
-                    MESSAGE DRAFT
-                  </p>
-                  <p className="whitespace-pre-wrap text-sm leading-6 text-gray-200">
-                    {approval.message || "No message provided."}
-                  </p>
-                </div>
+                    {!isClaim && (
+                      <>
+                        <p>
+                          <span className="text-gray-400">
+                            Recipient:{" "}
+                          </span>
+                          {approval.recipient_email ||
+                            "Not specified"}
+                        </p>
 
-                <div className="mt-6 flex flex-wrap gap-3">
-                  <button
-                    disabled={processing === approval.id}
-                    onClick={() => reviewRequest(approval.id, "approved")}
-                    className="rounded-lg bg-emerald-700 px-5 py-2.5 text-sm font-semibold hover:bg-emerald-600 disabled:opacity-50"
-                  >
-                    {processing === approval.id ? "Processing..." : "Approve"}
-                  </button>
+                        <p>
+                          <span className="text-gray-400">
+                            Subject:{" "}
+                          </span>
+                          {approval.subject || "No subject"}
+                        </p>
+                      </>
+                    )}
 
-                  <button
-                    disabled={processing === approval.id}
-                    onClick={() => reviewRequest(approval.id, "rejected")}
-                    className="rounded-lg border border-red-500/50 px-5 py-2.5 text-sm font-semibold text-red-400 hover:bg-red-500/10 disabled:opacity-50"
-                  >
-                    Reject
-                  </button>
-                </div>
-              </article>
-            ))}
+                    <p>
+                      <span className="text-gray-400">
+                        Sponsor ID:{" "}
+                      </span>
+                      {approval.sponsor_id}
+                    </p>
+
+                    <p>
+                      <span className="text-gray-400">
+                        Requested by (employee ID):{" "}
+                      </span>
+                      {approval.requested_by}
+                    </p>
+                  </div>
+
+                  {approval.message && (
+                    <div className="mt-5 rounded-lg bg-[#101010] p-4">
+                      <p className="mb-2 text-xs font-semibold text-gray-400">
+                        {isClaim
+                          ? "REQUEST DETAILS"
+                          : "MESSAGE DRAFT"}
+                      </p>
+
+                      <p className="whitespace-pre-wrap text-sm leading-6 text-gray-200">
+                        {approval.message}
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="mt-6 flex flex-wrap gap-3">
+                    <button
+                      disabled={processing === approval.id}
+                      onClick={() =>
+                        reviewRequest(approval.id, "approved")
+                      }
+                      className="rounded-lg bg-emerald-700 px-5 py-2.5 text-sm font-semibold hover:bg-emerald-600 disabled:opacity-50"
+                    >
+                      {processing === approval.id
+                        ? "Processing..."
+                        : "Approve"}
+                    </button>
+
+                    <button
+                      disabled={processing === approval.id}
+                      onClick={() =>
+                        reviewRequest(approval.id, "rejected")
+                      }
+                      className="rounded-lg border border-red-500/50 px-5 py-2.5 text-sm font-semibold text-red-400 hover:bg-red-500/10 disabled:opacity-50"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         )}
       </section>
