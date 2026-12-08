@@ -33,10 +33,17 @@ export default function DashboardPage() {
         .single();
 
       if (profileError || !data) {
-        setError("Could not load your profile. Please contact the administrator.");
-        setLoading(false);
-        return;
-      }
+  console.error("Profile loading error:", profileError);
+
+  setError(
+    profileError
+      ? `Profile error: ${profileError.message} (Code: ${profileError.code})`
+      : "Profile data was not found."
+  );
+
+  setLoading(false);
+  return;
+}
 
       setProfile(data as Profile);
       setLoading(false);
