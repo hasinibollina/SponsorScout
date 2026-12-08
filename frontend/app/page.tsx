@@ -76,12 +76,21 @@ export default function Home() {
           </Link>
         </div>
 
-        <Link
-          href="#discover"
-          className="rounded-md bg-[#B7352D] px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-[#8F2926]"
-        >
-          Get Started →
-        </Link>
+        <div className="flex items-center gap-3">
+  <Link
+    href="/login"
+    className="rounded-md border border-white/20 px-5 py-2.5 text-sm font-semibold text-white transition hover:border-[#B7352D] hover:text-[#D65A50]"
+  >
+    Login
+  </Link>
+
+  <Link
+    href="/signup"
+    className="rounded-md bg-[#B7352D] px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-[#8F2926]"
+  >
+    Sign Up →
+  </Link>
+</div>
       </nav>
 
      
