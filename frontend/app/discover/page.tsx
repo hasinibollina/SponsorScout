@@ -78,10 +78,13 @@ async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     }
 
     // Save AI-generated sponsor results
-    sessionStorage.setItem("sponsors", JSON.stringify(data.sponsors));
+sessionStorage.setItem("sponsors", JSON.stringify(data.sponsors));
 
-    // Navigate to the Results page
-    window.location.href = "/results";
+// Save event details for the outreach email generator
+sessionStorage.setItem("eventDetails", JSON.stringify(eventDetails));
+
+// Navigate to the Results page
+window.location.href = "/results";
 
   } catch (err) {
     setError(
