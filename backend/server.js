@@ -158,6 +158,111 @@ app.post("/api/test-agent", async (req, res) => {
     });
   }
 });
+
+// Generate a personalized sponsorship email using Tavily + Gemini
+app.post("/api/outreach/generate", async (req, res) => {
+  try {
+    const {
+      companyName,
+      category,
+      contactName,
+      eventName,
+      eventDescription,
+      eventLocation,
+      audienceType,
+      audienceSize,
+      sponsorshipNeeds
+    } = req.body;
+
+    if (!companyName) {
+      return res.status(400).json({
+        success: false,
+        message: "Company name is required."
+      });
+    }
+
+    console.log("Researching sponsor:", companyName);
+
+    // STEP 1: Tavily researches the selected company
+    const research = await searchSponsors(
+      `${companyName} official website products services initiatives sponsorship partnerships CSR college events`
+    );
+
+    if (!research || research.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "No research results found for this company."
+      });
+    }
+
+    const researchText = research
+      .map((item, index) => `
+Source ${index + 1}:
+Title: ${item.title || "Untitled"}
+URL: ${item.url || "Not available"}
+Information: ${item.content || "No details available"}
+      `)
+      .join("\n");
+
+    // STEP 2: Gemini uses the research to write the email
+    const prompt = `
+You are SponsorScout, an expert sponsorship outreach assistant.
+
+Write a professional, personalized sponsorship email using the research below.
+
+COMPANY DETAILS:
+Company: ${companyName}
+Industry: ${category || "Not specified"}
+Contact person: ${contactName || "Sponsorship Team"}
+
+EVENT DETAILS:
+Event name: ${eventName || "Not provided"}
+Description: ${eventDescription || "Not provided"}
+Location: ${eventLocation || "Not provided"}
+Audience: ${audienceType || "Not provided"}
+Audience size: ${audienceSize || "Not provided"}
+Sponsorship needs: ${
+      Array.isArray(sponsorshipNeeds)
+        ? sponsorshipNeeds.join(", ")
+        : sponsorshipNeeds || "Not provided"
+    }
+
+TAVILY RESEARCH:
+${researchText}
+
+INSTRUCTIONS:
+1. Personalize the email using relevant company information.
+2. Explain why the company could be a suitable sponsor.
+3. Clearly communicate the event's sponsorship opportunity.
+4. Keep the tone professional, natural and persuasive.
+5. Do not invent facts, statistics, partnerships or company initiatives.
+6. If event details are missing, do not make them up. Use general wording.
+7. Do not include fake contact details.
+8. Return only the email body, without a subject line or explanations.
+`;
+
+    const generatedEmail = await analyzeWithGemini(prompt);
+
+    res.json({
+      success: true,
+      message: generatedEmail.trim(),
+      research: research.map((item) => ({
+        title: item.title,
+        url: item.url
+      }))
+    });
+
+  } catch (error) {
+    console.error("Email generation failed:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Unable to generate the email.",
+      error: error.message
+    });
+  }
+});
+
 const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => {
   console.log(`SponsorScout AI backend running at http://localhost:${PORT}`);

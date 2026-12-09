@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useEffect, useState } from "react";
@@ -10,6 +9,8 @@ type Sponsor = {
   company_name: string;
   category: string | null;
   website: string | null;
+  contact_name: string | null;
+  contact_email: string | null;
   status: string;
 };
 
@@ -22,11 +23,16 @@ export default function EmployeeSponsorsPage() {
   const router = useRouter();
 
   const [sponsors, setSponsors] = useState<Sponsor[]>([]);
+  const [assignedSponsors, setAssignedSponsors] = useState<Sponsor[]>([]);
   const [claims, setClaims] = useState<Claim[]>([]);
   const [userId, setUserId] = useState("");
+
   const [company, setCompany] = useState("");
   const [category, setCategory] = useState("");
   const [website, setWebsite] = useState("");
+  const [contactName, setContactName] = useState("");
+  const [contactEmail, setContactEmail] = useState("");
+
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -36,18 +42,22 @@ export default function EmployeeSponsorsPage() {
   async function loadData() {
     setError("");
 
-    const { data: auth } = await supabase.auth.getUser();
+    const { data: auth, error: authError } =
+      await supabase.auth.getUser();
 
-    if (!auth.user) {
+    if (authError || !auth.user) {
       router.replace("/login");
       return;
     }
 
     setUserId(auth.user.id);
 
+    const sponsorFields =
+      "id, company_name, category, website, contact_name, contact_email, status";
+
     const { data: sponsorData, error: sponsorError } = await supabase
       .from("sponsors")
-      .select("id, company_name, category, website, status")
+      .select(sponsorFields)
       .is("assigned_employee_id", null)
       .order("company_name");
 
@@ -55,6 +65,16 @@ export default function EmployeeSponsorsPage() {
       setError(sponsorError.message);
       setLoading(false);
       return;
+    }
+
+    const { data: assignedData, error: assignedError } = await supabase
+      .from("sponsors")
+      .select(sponsorFields)
+      .eq("assigned_employee_id", auth.user.id)
+      .order("company_name");
+
+    if (assignedError) {
+      setError(assignedError.message);
     }
 
     const { data: claimData, error: claimError } = await supabase
@@ -68,6 +88,7 @@ export default function EmployeeSponsorsPage() {
     }
 
     setSponsors(sponsorData || []);
+    setAssignedSponsors(assignedData || []);
     setClaims(claimData || []);
     setLoading(false);
   }
@@ -88,6 +109,8 @@ export default function EmployeeSponsorsPage() {
         company_name: company.trim(),
         category: category.trim() || null,
         website: website.trim() || null,
+        contact_name: contactName.trim() || null,
+        contact_email: contactEmail.trim(),
         status: "not_contacted",
         assigned_employee_id: null,
       })
@@ -119,7 +142,7 @@ export default function EmployeeSponsorsPage() {
     if (claimError) {
       setError(
         "Company was added, but the ownership request failed: " +
-        claimError.message
+          claimError.message
       );
       setSaving(false);
       await loadData();
@@ -127,10 +150,48 @@ export default function EmployeeSponsorsPage() {
     }
 
     setSuccess("Company added and ownership request sent to Admin!");
+
     setCompany("");
     setCategory("");
     setWebsite("");
+    setContactName("");
+    setContactEmail("");
+
     await loadData();
+    setSaving(false);
+  }
+
+  async function updateContactDetails(
+    sponsorId: string,
+    name: string,
+    email: string
+  ) {
+    setError("");
+    setSuccess("");
+
+    if (!email.trim()) {
+      setError("Please enter a contact email.");
+      return;
+    }
+
+    setSaving(true);
+
+    const { error: updateError } = await supabase
+      .from("sponsors")
+      .update({
+        contact_name: name.trim() || null,
+        contact_email: email.trim(),
+      })
+      .eq("id", sponsorId)
+      .eq("assigned_employee_id", userId);
+
+    if (updateError) {
+      setError(updateError.message);
+    } else {
+      setSuccess("Sponsor contact details updated successfully!");
+      await loadData();
+    }
+
     setSaving(false);
   }
 
@@ -186,10 +247,15 @@ export default function EmployeeSponsorsPage() {
           <p className="text-xs font-semibold tracking-widest text-[#D65A50]">
             EMPLOYEE WORKSPACE
           </p>
-          <h1 className="mt-2 text-3xl font-bold">Sponsor Discovery</h1>
+
+          <h1 className="mt-2 text-3xl font-bold">
+            Sponsor Discovery
+          </h1>
+
           <p className="mt-2 text-sm text-white/50">
             Find companies and request ownership. Admin approval is required.
           </p>
+
           <button
             onClick={() => router.push("/dashboard")}
             className="mt-4 text-sm text-[#D65A50] hover:underline"
@@ -223,12 +289,14 @@ export default function EmployeeSponsorsPage() {
               placeholder="Company name"
               className="w-full rounded-md border border-white/15 bg-[#111] p-3 text-white"
             />
+
             <input
               value={category}
               onChange={(e) => setCategory(e.target.value)}
               placeholder="Industry / category"
               className="w-full rounded-md border border-white/15 bg-[#111] p-3 text-white"
             />
+
             <input
               type="url"
               value={website}
@@ -236,6 +304,23 @@ export default function EmployeeSponsorsPage() {
               placeholder="Company website (optional)"
               className="w-full rounded-md border border-white/15 bg-[#111] p-3 text-white"
             />
+
+            <input
+              value={contactName}
+              onChange={(e) => setContactName(e.target.value)}
+              placeholder="Contact person's name (optional)"
+              className="w-full rounded-md border border-white/15 bg-[#111] p-3 text-white"
+            />
+
+            <input
+              required
+              type="email"
+              value={contactEmail}
+              onChange={(e) => setContactEmail(e.target.value)}
+              placeholder="Verified sponsor contact email"
+              className="w-full rounded-md border border-white/15 bg-[#111] p-3 text-white"
+            />
+
             <button
               disabled={saving}
               className="rounded-md bg-[#B7352D] px-6 py-3 text-sm font-semibold disabled:opacity-50"
@@ -243,10 +328,35 @@ export default function EmployeeSponsorsPage() {
               {saving ? "Submitting..." : "Add Company & Request Ownership"}
             </button>
           </form>
+
           <p className="mt-3 text-xs text-white/40">
             Adding a company does not give you ownership. Admin must approve
-            your request.
+            your request. Enter a verified contact email so it can be used
+            when preparing outreach drafts.
           </p>
+        </section>
+
+        <section className="mb-8">
+          <h2 className="mb-4 text-xl font-semibold">
+            My Assigned Sponsors
+          </h2>
+
+          {assignedSponsors.length === 0 ? (
+            <p className="rounded-lg border border-white/10 p-6 text-sm text-white/50">
+              No sponsors assigned to you yet.
+            </p>
+          ) : (
+            <div className="grid gap-4 md:grid-cols-2">
+              {assignedSponsors.map((sponsor) => (
+                <AssignedSponsorCard
+                  key={sponsor.id}
+                  sponsor={sponsor}
+                  saving={saving}
+                  onSave={updateContactDetails}
+                />
+              ))}
+            </div>
+          )}
         </section>
 
         <section className="mb-8">
@@ -280,9 +390,11 @@ export default function EmployeeSponsorsPage() {
                     <h3 className="text-lg font-semibold">
                       {sponsor.company_name}
                     </h3>
+
                     <p className="mt-2 text-sm text-white/50">
                       {sponsor.category || "Category not specified"}
                     </p>
+
                     {sponsor.website && (
                       <p className="mt-2 break-all text-sm text-[#D65A50]">
                         {sponsor.website}
@@ -310,5 +422,80 @@ export default function EmployeeSponsorsPage() {
         </section>
       </div>
     </main>
+  );
+}
+
+function AssignedSponsorCard({
+  sponsor,
+  saving,
+  onSave,
+}: {
+  sponsor: Sponsor;
+  saving: boolean;
+  onSave: (id: string, name: string, email: string) => Promise<void>;
+}) {
+  const [name, setName] = useState(sponsor.contact_name || "");
+  const [email, setEmail] = useState(sponsor.contact_email || "");
+
+  useEffect(() => {
+    setName(sponsor.contact_name || "");
+    setEmail(sponsor.contact_email || "");
+  }, [sponsor.contact_name, sponsor.contact_email]);
+
+  return (
+    <article className="rounded-lg border border-green-500/30 bg-[#181818] p-5">
+      <h3 className="text-lg font-semibold">
+        {sponsor.company_name}
+      </h3>
+
+      <p className="mt-2 text-sm text-white/50">
+        {sponsor.category || "Category not specified"}
+      </p>
+
+      {sponsor.website && (
+        <p className="mt-2 break-all text-sm text-[#D65A50]">
+          {sponsor.website}
+        </p>
+      )}
+
+      <p className="mt-3 text-sm text-green-400">
+        Assigned to you
+      </p>
+
+      <p className="mt-2 text-xs text-white/50">
+        Status: {sponsor.status}
+      </p>
+
+      <div className="mt-5 space-y-3 border-t border-white/10 pt-4">
+        <p className="text-sm font-semibold">
+          Sponsor contact details
+        </p>
+
+        <input
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="Contact person's name"
+          className="w-full rounded-md border border-white/15 bg-[#111] p-3 text-sm text-white"
+        />
+
+        <input
+          type="email"
+          required
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          placeholder="Contact email"
+          className="w-full rounded-md border border-white/15 bg-[#111] p-3 text-sm text-white"
+        />
+
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => onSave(sponsor.id, name, email)}
+          className="rounded-md border border-[#B7352D] px-4 py-2 text-sm hover:bg-[#B7352D] disabled:opacity-50"
+        >
+          {saving ? "Saving..." : "Save Contact Details"}
+        </button>
+      </div>
+    </article>
   );
 }
