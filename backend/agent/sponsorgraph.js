@@ -2,6 +2,7 @@
 const { StateGraph, Annotation, START, END } = require("@langchain/langgraph");
 const { searchSponsors } = require("../services/tavilyservice");
 const { analyzeWithGemini } = require("../services/geminiservice");
+const { searchSponsorContact } = require("../services/hunterservice");
 
 // Node 1: Plan sponsor searches
 async function planSearches(state) {
@@ -289,6 +290,63 @@ function rankSponsors(state) {
     }));
   return { finalSponsors };
 }
+// Node 5: Find verified sponsor contacts using Hunter
+async function findSponsorContacts(state) {
+  console.log("Finding sponsor contacts using Hunter...");
+
+  const sponsorsWithContacts = await Promise.all(
+    (state.finalSponsors || []).map(async (sponsor) => {
+      try {
+        const contact = await searchSponsorContact(
+          sponsor.companyName,
+          sponsor.website || null
+        );
+
+        if (!contact) {
+          console.log(`No verified contact found: ${sponsor.companyName}`);
+
+          return {
+            ...sponsor,
+            contactName: null,
+            contactEmail: null,
+            contactPosition: null,
+            contactDepartment: null,
+            verificationStatus: null,
+            contactSources: [],
+            contactProvider: null,
+          };
+        }
+
+        console.log(`Verified contact found: ${sponsor.companyName}`);
+
+        return {
+          ...sponsor,
+          ...contact,
+        };
+      } catch (error) {
+        console.error(
+          `Contact lookup skipped for ${sponsor.companyName}:`,
+          error.message
+        );
+
+        return {
+          ...sponsor,
+          contactName: null,
+          contactEmail: null,
+          contactPosition: null,
+          contactDepartment: null,
+          verificationStatus: null,
+          contactSources: [],
+          contactProvider: null,
+        };
+      }
+    })
+  );
+
+  return {
+    finalSponsors: sponsorsWithContacts,
+  };
+}
 
 
 
@@ -324,13 +382,15 @@ const sponsorWorkflow = new StateGraph(SponsorState)
   .addNode("researchSponsors", researchSponsors)
   .addNode("analyzeSponsors", analyzeSponsors)
   .addNode("rankSponsors", rankSponsors)
+  .addNode("findSponsorContacts", findSponsorContacts)
 
   // Define the execution order
   .addEdge(START, "planSearches")
-  .addEdge("planSearches", "researchSponsors")
-  .addEdge("researchSponsors", "analyzeSponsors")
-  .addEdge("analyzeSponsors", "rankSponsors")
-  .addEdge("rankSponsors", END);
+.addEdge("planSearches", "researchSponsors")
+.addEdge("researchSponsors", "analyzeSponsors")
+.addEdge("analyzeSponsors", "rankSponsors")
+.addEdge("rankSponsors", "findSponsorContacts")
+.addEdge("findSponsorContacts", END)
 
 // Compile the workflow
 const sponsorGraph = sponsorWorkflow.compile();
