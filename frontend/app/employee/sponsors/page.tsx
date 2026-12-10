@@ -12,6 +12,11 @@ type Sponsor = {
   contact_name: string | null;
   contact_email: string | null;
   status: string;
+  assigned_employee_id?: string | null;
+  followup_count?: number | null;
+  initial_email_sent_at?: string | null;
+  response_notes?: string | null;
+  responded_at?: string | null;
 };
 
 type Claim = {
@@ -70,12 +75,9 @@ export default function EmployeeSponsorsPage() {
 
     setUserId(auth.user.id);
 
-    const sponsorFields =
-      "id, company_name, category, website, contact_name, contact_email, status";
-
     const { data: sponsorData, error: sponsorError } = await supabase
       .from("sponsors")
-      .select(sponsorFields)
+      .select("*")
       .is("assigned_employee_id", null)
       .order("company_name");
 
@@ -87,7 +89,7 @@ export default function EmployeeSponsorsPage() {
 
     const { data: assignedData, error: assignedError } = await supabase
       .from("sponsors")
-      .select(sponsorFields)
+      .select("*")
       .eq("assigned_employee_id", auth.user.id)
       .order("company_name");
 
@@ -202,11 +204,24 @@ export default function EmployeeSponsorsPage() {
       const companyName = item.companyName.trim();
       const { data: existing } = await supabase
         .from("sponsors")
-        .select("id")
+        .select("id, assigned_employee_id")
         .ilike("company_name", companyName)
         .limit(1);
 
       let sponsorId = existing?.[0]?.id;
+      const existingOwner = existing?.[0]?.assigned_employee_id;
+
+      if (existingOwner && existingOwner !== userId) {
+        throw new Error(
+          `${companyName} is already allocated to another employee and cannot be claimed.`
+        );
+      }
+
+      if (existingOwner === userId) {
+        setSuccess(`${companyName} is already assigned to you.`);
+        await loadData();
+        return;
+      }
 
       if (!sponsorId) {
         const { data: inserted, error: insertError } = await supabase
@@ -380,6 +395,48 @@ export default function EmployeeSponsorsPage() {
       setError(updateError.message);
     } else {
       setSuccess("Sponsor contact details updated successfully!");
+      await loadData();
+    }
+
+    setSaving(false);
+  }
+
+  async function saveSponsorResponse(
+    sponsorId: string,
+    responseStatus: string,
+    responseNotes: string
+  ) {
+    setError("");
+    setSuccess("");
+    setSaving(true);
+
+    const { error: rpcError } = await supabase.rpc("record_sponsor_response", {
+      p_sponsor_id: sponsorId,
+      p_response_status: responseStatus,
+      p_response_notes: responseNotes.trim() || null,
+    });
+
+    if (rpcError) {
+      // Fallback if migration RPC is not yet applied
+      const { error: fallbackError } = await supabase
+        .from("sponsors")
+        .update({
+          status:
+            responseStatus === "ready_to_sponsor"
+              ? "interested"
+              : responseStatus,
+        })
+        .eq("id", sponsorId)
+        .eq("assigned_employee_id", userId);
+
+      if (fallbackError) {
+        setError(fallbackError.message);
+      } else {
+        setSuccess("Sponsor response status saved!");
+        await loadData();
+      }
+    } else {
+      setSuccess("Sponsor response & notes recorded in database!");
       await loadData();
     }
 
@@ -631,6 +688,7 @@ export default function EmployeeSponsorsPage() {
                   sponsor={sponsor}
                   saving={saving}
                   onSave={updateContactDetails}
+                  onSaveResponse={saveSponsorResponse}
                   onLookupHunter={lookupContactWithHunter}
                   onPrepareOutreach={() =>
                     router.push(`/employee/submit?sponsorId=${sponsor.id}`)
@@ -720,12 +778,18 @@ function AssignedSponsorCard({
   sponsor,
   saving,
   onSave,
+  onSaveResponse,
   onLookupHunter,
   onPrepareOutreach,
 }: {
   sponsor: Sponsor;
   saving: boolean;
   onSave: (id: string, name: string, email: string) => Promise<void>;
+  onSaveResponse: (
+    id: string,
+    status: string,
+    notes: string
+  ) => Promise<void>;
   onLookupHunter: (
     companyName: string,
     website?: string | null
@@ -738,13 +802,26 @@ function AssignedSponsorCard({
 }) {
   const [name, setName] = useState(sponsor.contact_name || "");
   const [email, setEmail] = useState(sponsor.contact_email || "");
+  const [responseStatus, setResponseStatus] = useState(
+    sponsor.status || "not_contacted"
+  );
+  const [responseNotes, setResponseNotes] = useState(
+    sponsor.response_notes || ""
+  );
   const [fetchingHunter, setFetchingHunter] = useState(false);
   const [cardNotice, setCardNotice] = useState("");
 
   useEffect(() => {
     setName(sponsor.contact_name || "");
     setEmail(sponsor.contact_email || "");
-  }, [sponsor.contact_name, sponsor.contact_email]);
+    setResponseStatus(sponsor.status || "not_contacted");
+    setResponseNotes(sponsor.response_notes || "");
+  }, [
+    sponsor.contact_name,
+    sponsor.contact_email,
+    sponsor.status,
+    sponsor.response_notes,
+  ]);
 
   async function handleAutoFill() {
     setFetchingHunter(true);
@@ -791,12 +868,13 @@ function AssignedSponsorCard({
       )}
 
       <p className="mt-3 text-sm text-green-400">
-        Assigned to you
+        Assigned to you exclusively
       </p>
 
-      <p className="mt-2 text-xs text-white/50">
-        Status: {sponsor.status}
-      </p>
+      <div className="mt-2 flex flex-wrap gap-3 text-xs text-white/60">
+        <span>Status: {sponsor.status.replaceAll("_", " ")}</span>
+        <span>Follow-ups: {sponsor.followup_count ?? 0} / 2</span>
+      </div>
 
       <div className="mt-5 space-y-3 border-t border-white/10 pt-4">
         <p className="text-sm font-semibold">
@@ -850,6 +928,44 @@ function AssignedSponsorCard({
             Prepare Outreach →
           </button>
         </div>
+      </div>
+
+      <div className="mt-5 space-y-3 border-t border-white/10 pt-4">
+        <p className="text-sm font-semibold">
+          Sponsor response tracker
+        </p>
+
+        <select
+          value={responseStatus}
+          onChange={(e) => setResponseStatus(e.target.value)}
+          className="w-full rounded-md border border-white/15 bg-[#111] p-2.5 text-sm text-white"
+        >
+          <option value="not_contacted">Not Contacted</option>
+          <option value="contacted">Contacted (Awaiting Reply)</option>
+          <option value="follow_up">Follow-up Needed</option>
+          <option value="interested">Interested</option>
+          <option value="ready_to_sponsor">Ready to Sponsor</option>
+          <option value="declined">Declined</option>
+        </select>
+
+        <textarea
+          value={responseNotes}
+          onChange={(e) => setResponseNotes(e.target.value)}
+          rows={2}
+          placeholder="Record sponsor reply, commitment details, or reason for declining..."
+          className="w-full rounded-md border border-white/15 bg-[#111] p-2.5 text-sm text-white"
+        />
+
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() =>
+            onSaveResponse(sponsor.id, responseStatus, responseNotes)
+          }
+          className="rounded-md border border-emerald-500/50 px-4 py-2 text-sm text-emerald-300 hover:bg-emerald-500/15 disabled:opacity-50"
+        >
+          {saving ? "Saving..." : "Save Sponsor Response"}
+        </button>
       </div>
     </article>
   );

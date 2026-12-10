@@ -14,15 +14,30 @@ type Sponsor = {
   category: string | null;
   website: string | null;
   status: string;
+  followup_count?: number | null;
+  initial_email_sent_at?: string | null;
+  response_notes?: string | null;
+  responded_at?: string | null;
+  unverified_flags?: string[] | null;
 };
 
 type Request = {
   id: string;
+  sponsor_id: string;
   action_type: string;
   subject: string;
+  message?: string | null;
   recipient_email: string;
   status: string;
+  followup_number?: number | null;
   created_at: string;
+};
+
+type DailyStats = {
+  sent_today: number;
+  daily_min_target: number;
+  daily_max_limit: number;
+  remaining_today: number;
 };
 
 type ResearchSource = {
@@ -72,6 +87,19 @@ export default function EmployeeSubmitPage() {
 
   const [researchSources, setResearchSources] =
     useState<ResearchSource[]>([]);
+  const [verifiedFactsUsed, setVerifiedFactsUsed] = useState<string[]>([]);
+  const [unverifiedFlags, setUnverifiedFlags] = useState<string[]>([]);
+  const [verificationStatus, setVerificationStatus] = useState("");
+  const [dailyStats, setDailyStats] = useState<DailyStats>({
+    sent_today: 0,
+    daily_min_target: 20,
+    daily_max_limit: 40,
+    remaining_today: 40,
+  });
+
+  const [responseStatus, setResponseStatus] = useState("not_contacted");
+  const [responseNotes, setResponseNotes] = useState("");
+  const [savingResponse, setSavingResponse] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [lookingUpContact, setLookingUpContact] = useState(false);
@@ -178,6 +206,7 @@ export default function EmployeeSubmitPage() {
         contactName?: string | null;
         contactEmail?: string | null;
         contactPosition?: string | null;
+        verificationStatus?: string | null;
         website?: string | null;
         contactMatchType?: string | null;
       };
@@ -193,6 +222,9 @@ export default function EmployeeSubmitPage() {
       if (nextName) setContactName(nextName);
       if (nextEmail) setRecipient(nextEmail);
       if (found.contactPosition) setContactPosition(found.contactPosition);
+      if (found.verificationStatus) {
+        setVerificationStatus(found.verificationStatus);
+      }
       if (nextWebsite) setCompanyWebsite(nextWebsite);
 
       if (
@@ -235,6 +267,7 @@ export default function EmployeeSubmitPage() {
         contactName: nextName,
         contactEmail: nextEmail,
         contactPosition: found.contactPosition || "",
+        verificationStatus: found.verificationStatus || "",
         website: nextWebsite,
       };
     } catch {
@@ -251,26 +284,38 @@ export default function EmployeeSubmitPage() {
 
   async function applySponsorSelection(
     sponsor: Sponsor,
-    activeUserId: string
+    activeUserId: string,
+    allRequests: Request[] = requests
   ) {
     setSelectedSponsor(sponsor.id);
     setMessage("");
     setResearchSources([]);
+    setVerifiedFactsUsed([]);
     setContactStatus("");
+    setResponseStatus(sponsor.status || "not_contacted");
+    setResponseNotes(sponsor.response_notes || "");
 
     const cached = getCachedDiscoveryContact(sponsor.company_name);
 
     const initialName = sponsor.contact_name || cached?.contactName || "";
     const initialEmail = sponsor.contact_email || cached?.contactEmail || "";
     const initialPosition = cached?.contactPosition || "";
+    const initialVerification = cached?.verificationStatus || "";
     const initialWebsite = sponsor.website || cached?.website || "";
     const initialCategory = sponsor.category || cached?.industry || "";
+    const initialFlags: string[] = Array.isArray(sponsor.unverified_flags)
+      ? sponsor.unverified_flags
+      : Array.isArray(cached?.unverifiedFlags)
+      ? cached.unverifiedFlags
+      : [];
 
     setContactName(initialName);
     setRecipient(initialEmail);
     setContactPosition(initialPosition);
+    setVerificationStatus(initialVerification);
     setCompanyCategory(initialCategory);
     setCompanyWebsite(initialWebsite);
+    setUnverifiedFlags(initialFlags);
 
     const savedDetailsRaw =
       sessionStorage.getItem("eventDetails") ||
@@ -284,10 +329,34 @@ export default function EmployeeSubmitPage() {
       }
     }
 
+    const approvedInitialCount = allRequests.filter(
+      (req) =>
+        req.sponsor_id === sponsor.id &&
+        req.action_type === "initial_email" &&
+        req.status === "approved"
+    ).length;
+    const approvedFollowUpCount = allRequests.filter(
+      (req) =>
+        req.sponsor_id === sponsor.id &&
+        req.action_type.startsWith("follow_up") &&
+        req.status === "approved"
+    ).length;
+
+    const initialSent =
+      Boolean(sponsor.initial_email_sent_at) || approvedInitialCount > 0;
+    const followupsUsed = Math.max(
+      sponsor.followup_count ?? 0,
+      approvedFollowUpCount
+    );
+
+    const baseSubject = loadedEventName
+      ? `Sponsorship Opportunity: ${loadedEventName} x ${sponsor.company_name}`
+      : `Sponsorship Opportunity with ${sponsor.company_name}`;
+
     setSubject(
-      loadedEventName
-        ? `Sponsorship Opportunity: ${loadedEventName} x ${sponsor.company_name}`
-        : `Sponsorship Opportunity with ${sponsor.company_name}`
+      initialSent
+        ? `Follow-up ${Math.min(followupsUsed + 1, 2)}: ${baseSubject}`
+        : baseSubject
     );
 
     if (!initialEmail || !initialName) {
@@ -323,9 +392,7 @@ export default function EmployeeSubmitPage() {
     const { data: sponsorData, error: sponsorError } =
       await supabase
         .from("sponsors")
-        .select(
-          "id, company_name, contact_name, contact_email, category, website, status"
-        )
+        .select("*")
         .eq("assigned_employee_id", user.id)
         .order("company_name");
 
@@ -341,16 +408,22 @@ export default function EmployeeSubmitPage() {
     const { data: requestData, error: requestError } =
       await supabase
         .from("approval_requests")
-        .select(
-          "id, action_type, subject, recipient_email, status, created_at"
-        )
+        .select("*")
         .eq("requested_by", user.id)
         .order("created_at", { ascending: false });
 
+    const loadedRequests = (requestData || []) as Request[];
     if (requestError) {
       setError(requestError.message);
     } else {
-      setRequests(requestData || []);
+      setRequests(loadedRequests);
+    }
+
+    const { data: statsData } = await supabase.rpc(
+      "get_daily_outgoing_email_stats"
+    );
+    if (statsData && typeof statsData === "object") {
+      setDailyStats(statsData as DailyStats);
     }
 
     setLoading(false);
@@ -363,7 +436,7 @@ export default function EmployeeSubmitPage() {
       (loadedSponsors.length === 1 ? loadedSponsors[0] : null);
 
     if (initialSponsor) {
-      await applySponsorSelection(initialSponsor, user.id);
+      await applySponsorSelection(initialSponsor, user.id, loadedRequests);
     }
   }
 
@@ -377,20 +450,54 @@ export default function EmployeeSubmitPage() {
     );
 
     if (sponsor) {
-      void applySponsorSelection(sponsor, userId);
+      void applySponsorSelection(sponsor, userId, requests);
     } else {
       setSelectedSponsor("");
       setContactName("");
       setContactPosition("");
       setCompanyCategory("");
       setCompanyWebsite("");
+      setVerificationStatus("");
       setRecipient("");
       setSubject("");
       setMessage("");
       setResearchSources([]);
+      setVerifiedFactsUsed([]);
+      setUnverifiedFlags([]);
       setContactStatus("");
     }
   }
+
+  const activeSponsor = sponsors.find((item) => item.id === selectedSponsor) || null;
+  const sponsorOutreachRequests = requests.filter(
+    (req) =>
+      req.sponsor_id === selectedSponsor &&
+      req.action_type !== "sponsor_claim"
+  );
+  const hasPendingOutreach = sponsorOutreachRequests.some(
+    (req) => req.status === "pending"
+  );
+  const initialEmailSent = Boolean(
+    activeSponsor?.initial_email_sent_at ||
+      sponsorOutreachRequests.some(
+        (req) =>
+          req.action_type === "initial_email" && req.status === "approved"
+      )
+  );
+  const followUpsUsed = Math.max(
+    activeSponsor?.followup_count ?? 0,
+    sponsorOutreachRequests.filter(
+      (req) =>
+        req.action_type.startsWith("follow_up") && req.status === "approved"
+    ).length
+  );
+  const maxFollowUpsReached = initialEmailSent && followUpsUsed >= 2;
+  const isSponsorDeclined = activeSponsor?.status === "declined";
+  const currentActionType = initialEmailSent ? "follow_up" : "initial_email";
+  const nextFollowUpNumber = initialEmailSent ? followUpsUsed + 1 : 0;
+  const lastApprovedOutreach = sponsorOutreachRequests.find(
+    (req) => req.status === "approved"
+  );
 
   async function generateEmail() {
     setError("");
@@ -403,6 +510,27 @@ export default function EmployeeSubmitPage() {
 
     if (!sponsor) {
       setError("Please select an assigned sponsor first.");
+      return;
+    }
+
+    if (hasPendingOutreach) {
+      setError(
+        "An outreach draft for this sponsor is already pending Admin approval."
+      );
+      return;
+    }
+
+    if (maxFollowUpsReached) {
+      setError(
+        "Maximum of 2 follow-ups has already been reached for this sponsor."
+      );
+      return;
+    }
+
+    if (isSponsorDeclined) {
+      setError(
+        "This sponsor has declined. No further follow-ups can be sent."
+      );
       return;
     }
 
@@ -420,6 +548,7 @@ export default function EmployeeSubmitPage() {
       let activeRecipient = recipient.trim() || sponsor.contact_email || "";
       let activePosition = contactPosition.trim();
       let activeWebsite = companyWebsite.trim() || sponsor.website || "";
+      let activeVerification = verificationStatus.trim();
 
       if (!activeRecipient || !activeContactName) {
         const lookedUp = await lookupAndPrefillContact(sponsor, userId);
@@ -427,6 +556,8 @@ export default function EmployeeSubmitPage() {
           activeContactName = activeContactName || lookedUp.contactName;
           activeRecipient = activeRecipient || lookedUp.contactEmail;
           activePosition = activePosition || lookedUp.contactPosition;
+          activeVerification =
+            activeVerification || lookedUp.verificationStatus;
           activeWebsite = activeWebsite || lookedUp.website;
         }
       }
@@ -450,6 +581,11 @@ export default function EmployeeSubmitPage() {
             contactName: activeContactName || null,
             contactPosition: activePosition || null,
             contactEmail: activeRecipient || null,
+            verificationStatus: activeVerification || null,
+            actionType: currentActionType,
+            followUpNumber: nextFollowUpNumber,
+            previousSubject: lastApprovedOutreach?.subject || null,
+            previousMessage: lastApprovedOutreach?.message || null,
 
             eventName,
             eventDescription,
@@ -481,6 +617,9 @@ export default function EmployeeSubmitPage() {
         if (!activePosition && data.contact.contactPosition) {
           setContactPosition(data.contact.contactPosition);
         }
+        if (!activeVerification && data.contact.verificationStatus) {
+          setVerificationStatus(data.contact.verificationStatus);
+        }
         if (!activeWebsite && data.contact.website) {
           setCompanyWebsite(data.contact.website);
         }
@@ -488,9 +627,17 @@ export default function EmployeeSubmitPage() {
 
       setMessage(data.message || "");
       setResearchSources(data.research || []);
+      setVerifiedFactsUsed(
+        Array.isArray(data.verifiedFactsUsed) ? data.verifiedFactsUsed : []
+      );
+      setUnverifiedFlags(
+        Array.isArray(data.unverifiedFlags) ? data.unverifiedFlags : []
+      );
 
       setSuccess(
-        "AI email generated using prefilled sponsor contact details! Review it and submit for Admin approval."
+        currentActionType === "follow_up"
+          ? `Follow-up #${nextFollowUpNumber} of 2 generated using prefilled details! Review any verification flags before submitting for Admin approval.`
+          : "AI email generated using prefilled sponsor contact details! Review any verification flags before submitting for Admin approval."
       );
     } catch (err) {
       setError(
@@ -520,28 +667,71 @@ export default function EmployeeSubmitPage() {
       return;
     }
 
+    if (hasPendingOutreach) {
+      setError(
+        "There is already an outreach draft pending Admin approval for this sponsor."
+      );
+      return;
+    }
+
+    if (maxFollowUpsReached) {
+      setError(
+        "Maximum of 2 follow-ups has already been reached for this sponsor."
+      );
+      return;
+    }
+
+    if (isSponsorDeclined) {
+      setError("Cannot submit outreach for a declined sponsor.");
+      return;
+    }
+
     setSubmitting(true);
 
-    const { error: insertError } = await supabase
+    let insertResult = await supabase
       .from("approval_requests")
       .insert({
         sponsor_id: selectedSponsor,
         requested_by: userId,
-        action_type: "initial_email",
+        action_type: currentActionType,
+        followup_number:
+          currentActionType === "follow_up" ? nextFollowUpNumber : null,
+        unverified_flags: unverifiedFlags,
         recipient_email: recipient.trim(),
         subject: subject.trim(),
         message: message.trim(),
         status: "pending",
       });
 
-    if (insertError) {
-      setError(insertError.message);
+    if (
+      insertResult.error &&
+      (insertResult.error.code === "PGRST204" ||
+        insertResult.error.message.includes("followup_number") ||
+        insertResult.error.message.includes("unverified_flags"))
+    ) {
+      insertResult = await supabase
+        .from("approval_requests")
+        .insert({
+          sponsor_id: selectedSponsor,
+          requested_by: userId,
+          action_type: currentActionType,
+          recipient_email: recipient.trim(),
+          subject: subject.trim(),
+          message: message.trim(),
+          status: "pending",
+        });
+    }
+
+    if (insertResult.error) {
+      setError(insertResult.error.message);
       setSubmitting(false);
       return;
     }
 
     setSuccess(
-      "Your draft has been submitted to the Admin for approval."
+      currentActionType === "follow_up"
+        ? `Follow-up #${nextFollowUpNumber} draft submitted to Admin for approval.`
+        : "Your initial outreach draft has been submitted to Admin for approval."
     );
 
     setSelectedSponsor("");
@@ -549,14 +739,55 @@ export default function EmployeeSubmitPage() {
     setContactPosition("");
     setCompanyCategory("");
     setCompanyWebsite("");
+    setVerificationStatus("");
     setRecipient("");
     setSubject("");
     setMessage("");
     setResearchSources([]);
+    setVerifiedFactsUsed([]);
+    setUnverifiedFlags([]);
     setContactStatus("");
 
     await loadData();
     setSubmitting(false);
+  }
+
+  async function saveSelectedSponsorResponse() {
+    if (!selectedSponsor) return;
+    setError("");
+    setSuccess("");
+    setSavingResponse(true);
+
+    const { error: rpcError } = await supabase.rpc("record_sponsor_response", {
+      p_sponsor_id: selectedSponsor,
+      p_response_status: responseStatus,
+      p_response_notes: responseNotes.trim() || null,
+    });
+
+    if (rpcError) {
+      const { error: fallbackError } = await supabase
+        .from("sponsors")
+        .update({
+          status:
+            responseStatus === "ready_to_sponsor"
+              ? "interested"
+              : responseStatus,
+        })
+        .eq("id", selectedSponsor)
+        .eq("assigned_employee_id", userId);
+
+      if (fallbackError) {
+        setError(fallbackError.message);
+      } else {
+        setSuccess("Sponsor response status updated.");
+        await loadData();
+      }
+    } else {
+      setSuccess("Sponsor response saved to database.");
+      await loadData();
+    }
+
+    setSavingResponse(false);
   }
 
   async function logout() {
@@ -627,6 +858,27 @@ export default function EmployeeSubmitPage() {
           </p>
         )}
 
+        <div className="mb-6 rounded-lg border border-white/10 bg-[#181818] p-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-xs font-semibold text-white/50">
+              DAILY OUTGOING EMAIL CAPACITY
+            </p>
+            <p className="mt-1 text-sm text-white">
+              Sent today:{" "}
+              <span className="font-semibold text-[#D65A50]">
+                {dailyStats.sent_today} / {dailyStats.daily_max_limit}
+              </span>{" "}
+              <span className="text-xs text-white/50">
+                (Expected volume: {dailyStats.daily_min_target}–
+                {dailyStats.daily_max_limit}/day)
+              </span>
+            </p>
+          </div>
+          <span className="rounded-full border border-white/15 px-3 py-1 text-xs text-white/70">
+            {dailyStats.remaining_today} remaining today
+          </span>
+        </div>
+
         <section className={`${pageStyle} mb-8`}>
           <h2 className="mb-5 text-xl font-semibold">
             Create outreach draft
@@ -661,8 +913,51 @@ export default function EmployeeSubmitPage() {
                 </select>
               </div>
 
-              {selectedSponsor && (
-                <div className="rounded-md border border-white/10 bg-[#111] p-4">
+              {selectedSponsor && activeSponsor && (
+                <div className="rounded-md border border-white/10 bg-[#111] p-4 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+                    <div>
+                      <p className="text-xs font-semibold text-[#D65A50]">
+                        OUTREACH SEQUENCE &amp; LIMITS
+                      </p>
+                      <p className="mt-1 text-sm text-white">
+                        Stage:{" "}
+                        <span className="font-semibold">
+                          {maxFollowUpsReached
+                            ? "Maximum Follow-ups Reached (2/2)"
+                            : currentActionType === "follow_up"
+                            ? `Follow-up #${nextFollowUpNumber} of 2`
+                            : "Initial Outreach Email"}
+                        </span>{" "}
+                        · Follow-ups used: {followUpsUsed} / 2 · Status:{" "}
+                        <span className="capitalize">
+                          {activeSponsor.status.replaceAll("_", " ")}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+
+                  {hasPendingOutreach && (
+                    <p className="rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+                      An outreach email for {activeSponsor.company_name} is
+                      already pending Admin approval. Wait for review before
+                      creating another draft.
+                    </p>
+                  )}
+
+                  {maxFollowUpsReached && (
+                    <p className="rounded-md border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+                      You have already sent the maximum of 2 follow-ups for{" "}
+                      {activeSponsor.company_name}.
+                    </p>
+                  )}
+
+                  {isSponsorDeclined && (
+                    <p className="rounded-md border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+                      This sponsor is marked as declined. Follow-ups are disabled.
+                    </p>
+                  )}
+
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-semibold text-white">
                       Prefilled Sponsor &amp; Contact Details
@@ -672,12 +967,7 @@ export default function EmployeeSubmitPage() {
                       type="button"
                       disabled={lookingUpContact || generating}
                       onClick={() => {
-                        const sponsor = sponsors.find(
-                          (item) => item.id === selectedSponsor
-                        );
-                        if (sponsor) {
-                          void lookupAndPrefillContact(sponsor, userId, true);
-                        }
+                        void lookupAndPrefillContact(activeSponsor, userId, true);
                       }}
                       className="rounded-md border border-[#B7352D]/60 px-3 py-1.5 text-xs font-medium text-[#D65A50] hover:bg-[#B7352D]/15 disabled:opacity-50"
                     >
@@ -829,19 +1119,53 @@ export default function EmployeeSubmitPage() {
                 <button
                   type="button"
                   onClick={generateEmail}
-                  disabled={generating || !selectedSponsor}
+                  disabled={
+                    generating ||
+                    !selectedSponsor ||
+                    hasPendingOutreach ||
+                    maxFollowUpsReached ||
+                    isSponsorDeclined
+                  }
                   className="rounded-md border border-[#B7352D] px-6 py-3 text-sm font-semibold hover:bg-[#B7352D] disabled:opacity-50"
                 >
                   {generating
                     ? "Researching and generating..."
-                    : "✨ Generate Email with AI"}
+                    : currentActionType === "follow_up"
+                    ? `✨ Generate Follow-up #${nextFollowUpNumber} with AI`
+                    : "✨ Generate Initial Email with AI"}
                 </button>
 
                 <p className="mt-2 text-xs text-white/40">
-                  Tavily researches the company. Gemini uses that
-                  research and your event details to write the email.
+                  Tavily researches the company. Gemini writes only from verified
+                  research and flags any unverified details.
                 </p>
               </div>
+
+              {verifiedFactsUsed.length > 0 && (
+                <div className="rounded-md border border-green-500/20 bg-green-500/5 p-4">
+                  <h3 className="text-xs font-semibold text-green-400">
+                    VERIFIED COMPANY FACTS USED
+                  </h3>
+                  <ul className="mt-2 list-disc space-y-1 pl-4 text-xs text-white/75">
+                    {verifiedFactsUsed.map((fact, index) => (
+                      <li key={index}>{fact}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {unverifiedFlags.length > 0 && (
+                <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-4">
+                  <h3 className="text-xs font-semibold text-amber-300">
+                    UNVERIFIED INFORMATION FLAGGED (NOT PRESENTED AS FACT)
+                  </h3>
+                  <ul className="mt-2 list-disc space-y-1 pl-4 text-xs text-amber-200/85">
+                    {unverifiedFlags.map((flag, index) => (
+                      <li key={index}>{flag}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
               {researchSources.length > 0 && (
                 <div className="rounded-md border border-white/10 bg-[#111] p-4">
@@ -925,12 +1249,20 @@ export default function EmployeeSubmitPage() {
 
               <button
                 type="submit"
-                disabled={submitting || generating}
+                disabled={
+                  submitting ||
+                  generating ||
+                  hasPendingOutreach ||
+                  maxFollowUpsReached ||
+                  isSponsorDeclined
+                }
                 className="rounded-md bg-[#B7352D] px-6 py-3 text-sm font-semibold hover:bg-[#8F2926] disabled:opacity-50"
               >
                 {submitting
                   ? "Submitting..."
-                  : "Submit for Admin Approval"}
+                  : currentActionType === "follow_up"
+                  ? `Submit Follow-up #${nextFollowUpNumber} for Admin Approval`
+                  : "Submit Initial Email for Admin Approval"}
               </button>
 
               <p className="text-xs text-white/40">
@@ -940,6 +1272,50 @@ export default function EmployeeSubmitPage() {
             </form>
           )}
         </section>
+
+        {selectedSponsor && activeSponsor && (
+          <section className={`${pageStyle} mb-8`}>
+            <h2 className="mb-2 text-xl font-semibold">
+              Track Sponsor Response — {activeSponsor.company_name}
+            </h2>
+            <p className="mb-4 text-xs text-white/45">
+              Update the sponsor&apos;s response status in the database (interested,
+              ready to sponsor, declined, etc.).
+            </p>
+
+            <div className="space-y-4">
+              <select
+                value={responseStatus}
+                onChange={(e) => setResponseStatus(e.target.value)}
+                className="w-full rounded-md border border-white/15 bg-[#111] p-3 text-sm text-white"
+              >
+                <option value="not_contacted">Not Contacted</option>
+                <option value="contacted">Contacted (Awaiting Reply)</option>
+                <option value="follow_up">Follow-up Needed</option>
+                <option value="interested">Interested</option>
+                <option value="ready_to_sponsor">Ready to Sponsor</option>
+                <option value="declined">Declined</option>
+              </select>
+
+              <textarea
+                value={responseNotes}
+                onChange={(e) => setResponseNotes(e.target.value)}
+                rows={3}
+                placeholder="Record sponsor response details, offered tier/amount, or next steps..."
+                className="w-full rounded-md border border-white/15 bg-[#111] p-3 text-sm text-white"
+              />
+
+              <button
+                type="button"
+                disabled={savingResponse}
+                onClick={saveSelectedSponsorResponse}
+                className="rounded-md border border-emerald-500/50 px-5 py-2.5 text-sm font-semibold text-emerald-300 hover:bg-emerald-500/15 disabled:opacity-50"
+              >
+                {savingResponse ? "Saving..." : "Save Sponsor Response"}
+              </button>
+            </div>
+          </section>
+        )}
 
         <section className={pageStyle}>
           <h2 className="mb-5 text-xl font-semibold">

@@ -15,21 +15,43 @@ type Approval = {
   message: string | null;
   recipient_email: string | null;
   status: string;
+  followup_number?: number | null;
+  unverified_flags?: string[] | null;
   created_at: string;
 };
 
 type SponsorInfo = {
+  id: string;
   company_name: string;
   contact_name: string | null;
   contact_email: string | null;
+  status: string;
+  assigned_employee_id: string | null;
+  followup_count?: number | null;
+  response_notes?: string | null;
+  responded_at?: string | null;
+};
+
+type DailyStats = {
+  sent_today: number;
+  daily_min_target: number;
+  daily_max_limit: number;
+  remaining_today: number;
 };
 
 export default function AdminApprovalsPage() {
   const router = useRouter();
 
   const [approvals, setApprovals] = useState<Approval[]>([]);
+  const [trackedSponsors, setTrackedSponsors] = useState<SponsorInfo[]>([]);
   const [sponsorMap, setSponsorMap] = useState<Record<string, SponsorInfo>>({});
   const [profileMap, setProfileMap] = useState<Record<string, string>>({});
+  const [dailyStats, setDailyStats] = useState<DailyStats>({
+    sent_today: 0,
+    daily_min_target: 20,
+    daily_max_limit: 40,
+    remaining_today: 40,
+  });
   const [loading, setLoading] = useState(true);
   const [processing, setProcessing] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -69,31 +91,34 @@ export default function AdminApprovalsPage() {
       const pending = (data || []) as Approval[];
       setApprovals(pending);
 
-      const sponsorIds = [...new Set(pending.map((item) => item.sponsor_id))];
-      const requesterIds = [...new Set(pending.map((item) => item.requested_by))];
+      const { data: allSponsorRows } = await supabase
+        .from("sponsors")
+        .select("*")
+        .order("updated_at", { ascending: false });
 
-      if (sponsorIds.length > 0) {
-        const { data: sponsorRows } = await supabase
-          .from("sponsors")
-          .select("id, company_name, contact_name, contact_email")
-          .in("id", sponsorIds);
+      const sponsorsList = (allSponsorRows || []) as SponsorInfo[];
+      setTrackedSponsors(sponsorsList);
 
-        const nextSponsorMap: Record<string, SponsorInfo> = {};
-        for (const row of sponsorRows || []) {
-          nextSponsorMap[row.id] = {
-            company_name: row.company_name,
-            contact_name: row.contact_name,
-            contact_email: row.contact_email,
-          };
-        }
-        setSponsorMap(nextSponsorMap);
+      const nextSponsorMap: Record<string, SponsorInfo> = {};
+      for (const row of sponsorsList) {
+        nextSponsorMap[row.id] = row;
       }
+      setSponsorMap(nextSponsorMap);
 
-      if (requesterIds.length > 0) {
+      const profileIds = [
+        ...new Set([
+          ...pending.map((item) => item.requested_by),
+          ...sponsorsList
+            .map((item) => item.assigned_employee_id)
+            .filter((id): id is string => Boolean(id)),
+        ]),
+      ];
+
+      if (profileIds.length > 0) {
         const { data: profileRows } = await supabase
           .from("profiles")
           .select("id, full_name")
-          .in("id", requesterIds);
+          .in("id", profileIds);
 
         const nextProfileMap: Record<string, string> = {};
         for (const row of profileRows || []) {
@@ -102,6 +127,28 @@ export default function AdminApprovalsPage() {
           }
         }
         setProfileMap(nextProfileMap);
+      }
+
+      const { data: statsData, error: statsError } = await supabase.rpc(
+        "get_daily_outgoing_email_stats"
+      );
+      if (!statsError && statsData && typeof statsData === "object") {
+        setDailyStats(statsData as DailyStats);
+      } else {
+        const todayStart = new Date();
+        todayStart.setHours(0, 0, 0, 0);
+        const { count } = await supabase
+          .from("email_history")
+          .select("id", { count: "exact", head: true })
+          .eq("direction", "sent")
+          .gte("sent_at", todayStart.toISOString());
+        const sent = count || 0;
+        setDailyStats({
+          sent_today: sent,
+          daily_min_target: 20,
+          daily_max_limit: 40,
+          remaining_today: Math.max(40 - sent, 0),
+        });
       }
     }
 
@@ -142,7 +189,7 @@ export default function AdminApprovalsPage() {
     let updateError = null;
 
     if (approval.action_type === "sponsor_claim") {
-      // Securely approve/reject and assign the sponsor.
+      // Securely approve/reject and assign the sponsor exclusively.
       const { error } = await supabase.rpc(
         "review_sponsor_claim",
         {
@@ -153,18 +200,43 @@ export default function AdminApprovalsPage() {
 
       updateError = error;
     } else {
-      // Existing email draft approval functionality.
-      const { error } = await supabase
-        .from("approval_requests")
-        .update({
-          status: decision,
-          reviewed_by: authData.user.id,
-          reviewed_at: new Date().toISOString(),
-        })
-        .eq("id", approvalId)
-        .eq("status", "pending");
+      if (
+        decision === "approved" &&
+        dailyStats.sent_today >= dailyStats.daily_max_limit
+      ) {
+        setProcessing(null);
+        setError(
+          `Daily outgoing email limit (${dailyStats.daily_max_limit}/day) reached. Approve remaining drafts tomorrow.`
+        );
+        return;
+      }
 
-      updateError = error;
+      const { error: rpcError } = await supabase.rpc("review_outreach_email", {
+        p_approval_id: approvalId,
+        p_decision: decision,
+        p_daily_limit: 40,
+      });
+
+      if (
+        rpcError &&
+        (rpcError.code === "PGRST202" ||
+          rpcError.message.includes("review_outreach_email"))
+      ) {
+        // Fallback if migration RPC is not yet applied
+        const { error } = await supabase
+          .from("approval_requests")
+          .update({
+            status: decision,
+            reviewed_by: authData.user.id,
+            reviewed_at: new Date().toISOString(),
+          })
+          .eq("id", approvalId)
+          .eq("status", "pending");
+
+        updateError = error;
+      } else {
+        updateError = rpcError;
+      }
     }
 
     setProcessing(null);
@@ -177,13 +249,13 @@ export default function AdminApprovalsPage() {
     if (approval.action_type === "sponsor_claim") {
       setSuccess(
         decision === "approved"
-          ? "Sponsor claim approved. The sponsor has been assigned to the requesting employee."
+          ? "Sponsor claim approved. The sponsor is now exclusively assigned to the requesting employee."
           : "Sponsor claim rejected."
       );
     } else {
       setSuccess(
         decision === "approved"
-          ? "Communication draft approved."
+          ? "Communication draft approved and logged in email history."
           : "Communication draft rejected."
       );
     }
@@ -245,6 +317,41 @@ export default function AdminApprovalsPage() {
           </div>
         )}
 
+        <div className="mt-8 rounded-xl border border-white/10 bg-[#191919] p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold text-gray-400">
+                DAILY OUTGOING EMAIL VOLUME (20–40/DAY LIMIT)
+              </p>
+              <p className="mt-1 text-lg font-semibold">
+                {dailyStats.sent_today} / {dailyStats.daily_max_limit} sent today
+              </p>
+            </div>
+
+            <span
+              className={`rounded-full px-3 py-1 text-xs font-medium ${
+                dailyStats.sent_today >= dailyStats.daily_max_limit
+                  ? "bg-red-500/20 text-red-300"
+                  : "bg-emerald-500/20 text-emerald-300"
+              }`}
+            >
+              {dailyStats.remaining_today} remaining today
+            </span>
+          </div>
+
+          <div className="mt-3 h-2 overflow-hidden rounded-full bg-white/10">
+            <div
+              className="h-full rounded-full bg-[#B7352D]"
+              style={{
+                width: `${Math.min(
+                  (dailyStats.sent_today / dailyStats.daily_max_limit) * 100,
+                  100
+                )}%`,
+              }}
+            />
+          </div>
+        </div>
+
         <div className="mt-10 flex items-center justify-between">
           <h2 className="text-xl font-semibold">
             Pending requests
@@ -280,6 +387,8 @@ export default function AdminApprovalsPage() {
                     <span className="text-sm font-semibold text-[#E15A50]">
                       {isClaim
                         ? "SPONSOR OWNERSHIP REQUEST"
+                        : approval.action_type.startsWith("follow_up")
+                        ? `FOLLOW-UP #${approval.followup_number || (sponsorMap[approval.sponsor_id]?.followup_count ?? 0) + 1} OF 2`
                         : approval.action_type
                             .replaceAll("_", " ")
                             .toUpperCase()}
@@ -360,6 +469,20 @@ export default function AdminApprovalsPage() {
                     </p>
                   </div>
 
+                  {approval.unverified_flags &&
+                    approval.unverified_flags.length > 0 && (
+                      <div className="mt-4 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3">
+                        <p className="text-xs font-semibold text-amber-300">
+                          UNVERIFIED INFORMATION FLAGGED
+                        </p>
+                        <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-amber-200/85">
+                          {approval.unverified_flags.map((flag, idx) => (
+                            <li key={idx}>{flag}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
                   {approval.message && (
                     <div className="mt-5 rounded-lg bg-[#101010] p-4">
                       <p className="mb-2 text-xs font-semibold text-gray-400">
@@ -376,7 +499,11 @@ export default function AdminApprovalsPage() {
 
                   <div className="mt-6 flex flex-wrap gap-3">
                     <button
-                      disabled={processing === approval.id}
+                      disabled={
+                        processing === approval.id ||
+                        (!isClaim &&
+                          dailyStats.sent_today >= dailyStats.daily_max_limit)
+                      }
                       onClick={() =>
                         reviewRequest(approval.id, "approved")
                       }
@@ -384,7 +511,9 @@ export default function AdminApprovalsPage() {
                     >
                       {processing === approval.id
                         ? "Processing..."
-                        : "Approve"}
+                        : isClaim
+                        ? "Approve Ownership"
+                        : "Approve & Send"}
                     </button>
 
                     <button
@@ -402,6 +531,57 @@ export default function AdminApprovalsPage() {
             })}
           </div>
         )}
+        <div className="mt-14">
+          <h2 className="text-xl font-semibold">
+            Sponsor Allocation &amp; Response Tracker
+          </h2>
+          <p className="mt-1 text-sm text-gray-400">
+            Track exclusive employee ownership, follow-ups used (max 2), and
+            each sponsor&apos;s response status stored in the database.
+          </p>
+
+          {trackedSponsors.length === 0 ? (
+            <p className="mt-4 rounded-xl border border-white/10 bg-[#191919] p-6 text-sm text-gray-400">
+              No sponsors tracked yet.
+            </p>
+          ) : (
+            <div className="mt-4 grid gap-4 md:grid-cols-2">
+              {trackedSponsors.map((sponsor) => (
+                <div
+                  key={sponsor.id}
+                  className="rounded-xl border border-white/10 bg-[#191919] p-5 text-sm"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="font-semibold text-white">
+                      {sponsor.company_name}
+                    </h3>
+                    <span className="rounded-full border border-white/15 px-2.5 py-0.5 text-xs capitalize text-[#E15A50]">
+                      {sponsor.status.replaceAll("_", " ")}
+                    </span>
+                  </div>
+
+                  <p className="mt-2 text-xs text-gray-400">
+                    Assigned to:{" "}
+                    {sponsor.assigned_employee_id
+                      ? profileMap[sponsor.assigned_employee_id] ||
+                        sponsor.assigned_employee_id
+                      : "Unassigned"}
+                  </p>
+
+                  <p className="mt-1 text-xs text-gray-400">
+                    Follow-ups sent: {sponsor.followup_count ?? 0} / 2
+                  </p>
+
+                  {sponsor.response_notes && (
+                    <p className="mt-2 rounded bg-[#101010] p-2.5 text-xs text-gray-300">
+                      Response note: {sponsor.response_notes}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </section>
     </main>
   );

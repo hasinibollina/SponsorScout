@@ -147,13 +147,18 @@ Each object must follow this structure:
   "potentialSupport": ["Cloud Credits"],
   "relevanceScore": 85,
   "evidence": "Information found in the research",
+  "verifiedFacts": ["Fact directly observed in the supplied research"],
+  "unverifiedNotes": ["Any inferred detail or unconfirmed sponsorship option"],
   "sourceUrls": ["https://example.com"],
   "officialWebsite": "https://company.com"
 }
 ]
 
 IMPORTANT:
-- Do not invent companies, sponsorship history, or commitments.
+- Do not fabricate or invent company details, products, CSR programs, past sponsorships, or commitments.
+- Do not present unverified or inferred sponsorship options as confirmed facts.
+- Put only strictly observed facts from this batch's research in verifiedFacts.
+- Put any inferred assumptions or unverified details (such as unconfirmed support types or past sponsorship uncertainty) in unverifiedNotes.
 - Use only companies supported by this batch's research.
 - Use only exact URLs supplied in this batch.
 - Choose sources relevant to the individual company.
@@ -214,6 +219,7 @@ IMPORTANT:
   );
 
   let verifiedWebsite = null;
+  let websiteVerified = false;
 
   if (sponsor.officialWebsite) {
     try {
@@ -229,10 +235,46 @@ IMPORTANT:
         !isBlockedDomain(candidate.hostname)
       ) {
         verifiedWebsite = candidate.origin;
+        const candidateHost = candidate.hostname.replace(/^www\./, "").toLowerCase();
+        websiteVerified = relevantUrls.some((source) => {
+          try {
+            return (
+              new URL(source).hostname.replace(/^www\./, "").toLowerCase() ===
+              candidateHost
+            );
+          } catch {
+            return false;
+          }
+        });
       }
     } catch {
       verifiedWebsite = null;
+      websiteVerified = false;
     }
+  }
+
+  const verifiedFacts = Array.isArray(sponsor.verifiedFacts)
+    ? sponsor.verifiedFacts.filter((item) => typeof item === "string" && item.trim())
+    : [];
+
+  const unverifiedFlags = Array.isArray(sponsor.unverifiedNotes)
+    ? sponsor.unverifiedNotes.filter((item) => typeof item === "string" && item.trim())
+    : [];
+
+  if (verifiedWebsite && !websiteVerified) {
+    unverifiedFlags.push(
+      "Company website URL was inferred and not directly present in the cited research sources."
+    );
+  } else if (!verifiedWebsite) {
+    unverifiedFlags.push(
+      "Official company website could not be verified from the research sources."
+    );
+  }
+
+  if (Array.isArray(sponsor.potentialSupport) && sponsor.potentialSupport.length > 0) {
+    unverifiedFlags.push(
+      "Potential support categories are AI-estimated fit options, not confirmed past or offered sponsorships."
+    );
   }
 
   return {
@@ -244,6 +286,10 @@ IMPORTANT:
       : [],
     relevanceScore: Number(sponsor.relevanceScore),
     evidence: sponsor.evidence,
+    verifiedFacts,
+    unverifiedFlags: [...new Set(unverifiedFlags)],
+    websiteVerified,
+    hasUnverifiedInfo: unverifiedFlags.length > 0,
     sources: [...new Set(relevantUrls)],
     website: verifiedWebsite,
   };
@@ -343,6 +389,10 @@ async function findSponsorContacts(state) {
 
           if (!contact) {
             console.log(`No usable contact found: ${sponsor.companyName}`);
+            const nextFlags = [
+              ...(sponsor.unverifiedFlags || []),
+              "No verified contact email was found via Hunter.",
+            ];
 
             return {
               ...sponsor,
@@ -354,10 +404,18 @@ async function findSponsorContacts(state) {
               contactMatchType: null,
               contactSources: [],
               contactProvider: null,
+              unverifiedFlags: [...new Set(nextFlags)],
+              hasUnverifiedInfo: nextFlags.length > 0,
             };
           }
 
           const { resolvedWebsite, ...contactFields } = contact;
+          const nextFlags = [...(sponsor.unverifiedFlags || [])];
+          if (contactFields.verificationStatus !== "valid") {
+            nextFlags.push(
+              `Contact email verification is "${contactFields.verificationStatus || "unknown"}" (not confirmed valid).`
+            );
+          }
 
           console.log(
             `Suitable contact found: ${sponsor.companyName} | ${contactFields.contactName || contactFields.contactEmail} | ${contactFields.contactPosition || "N/A"} | ${contactFields.contactMatchType}`
@@ -367,12 +425,18 @@ async function findSponsorContacts(state) {
             ...sponsor,
             website: sponsor.website || resolvedWebsite || null,
             ...contactFields,
+            unverifiedFlags: [...new Set(nextFlags)],
+            hasUnverifiedInfo: nextFlags.length > 0,
           };
         } catch (error) {
           console.error(
             `Contact lookup skipped for ${sponsor.companyName}:`,
             error.message
           );
+          const nextFlags = [
+            ...(sponsor.unverifiedFlags || []),
+            "Contact lookup could not be verified.",
+          ];
 
           return {
             ...sponsor,
@@ -384,6 +448,8 @@ async function findSponsorContacts(state) {
             contactMatchType: null,
             contactSources: [],
             contactProvider: null,
+            unverifiedFlags: [...new Set(nextFlags)],
+            hasUnverifiedInfo: nextFlags.length > 0,
           };
         }
       })

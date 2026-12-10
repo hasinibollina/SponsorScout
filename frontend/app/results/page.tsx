@@ -16,6 +16,12 @@ type Sponsor = {
   sources: string[];
   website?: string;
 
+  // Verification & anti-fabrication metadata
+  verifiedFacts?: string[];
+  unverifiedFlags?: string[];
+  websiteVerified?: boolean;
+  hasUnverifiedInfo?: boolean;
+
   // Hunter contact information
   contactName?: string | null;
   contactEmail?: string | null;
@@ -92,9 +98,26 @@ export default function ResultsPage() {
         .limit(1);
 
       let sponsorId = existingList?.[0]?.id;
+      const existingOwner = existingList?.[0]?.assigned_employee_id;
+
+      if (existingOwner && existingOwner !== userId) {
+        throw new Error(
+          `${companyName} is already allocated to another employee and cannot be claimed.`
+        );
+      }
+
+      if (existingOwner === userId && sponsorId) {
+        setActionMessage(
+          `${companyName} is already assigned to you. You can generate and submit outreach now.`
+        );
+        setClaimedIds((prev) =>
+          prev.includes(sponsor.id) ? prev : [...prev, sponsor.id]
+        );
+        return;
+      }
 
       if (!sponsorId) {
-        const { data: inserted, error: insertError } = await supabase
+        let insertResult = await supabase
           .from("sponsors")
           .insert({
             company_name: companyName,
@@ -102,17 +125,40 @@ export default function ResultsPage() {
             website: sponsor.website || null,
             contact_name: sponsor.contactName || null,
             contact_email: sponsor.contactEmail || null,
+            unverified_flags: sponsor.unverifiedFlags || [],
             status: "not_contacted",
             assigned_employee_id: null,
           })
           .select("id")
           .single();
 
-        if (insertError) {
-          throw new Error(insertError.message);
+        if (
+          insertResult.error &&
+          (insertResult.error.code === "PGRST204" ||
+            insertResult.error.message.includes("unverified_flags"))
+        ) {
+          insertResult = await supabase
+            .from("sponsors")
+            .insert({
+              company_name: companyName,
+              category: sponsor.industry || null,
+              website: sponsor.website || null,
+              contact_name: sponsor.contactName || null,
+              contact_email: sponsor.contactEmail || null,
+              status: "not_contacted",
+              assigned_employee_id: null,
+            })
+            .select("id")
+            .single();
         }
 
-        sponsorId = inserted.id;
+        if (insertResult.error || !insertResult.data) {
+          throw new Error(
+            insertResult.error?.message || "Could not save sponsor."
+          );
+        }
+
+        sponsorId = insertResult.data.id;
       }
 
       const { error: claimError } = await supabase
@@ -447,6 +493,40 @@ export default function ResultsPage() {
                     <span className="text-white/75">Potential support:</span>{" "}
                     {(sponsor.potentialSupport || []).join(" · ") || "Not specified"}
                   </p>
+
+                  {sponsor.verifiedFacts && sponsor.verifiedFacts.length > 0 && (
+                    <div className="mt-4 rounded-md border border-green-500/20 bg-green-500/5 p-3">
+                      <p className="text-xs font-semibold text-green-400">
+                        VERIFIED RESEARCH FACTS
+                      </p>
+                      <ul className="mt-2 list-disc space-y-1 pl-4 text-xs text-white/75">
+                        {sponsor.verifiedFacts.map((fact, idx) => (
+                          <li key={idx}>{fact}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {((sponsor.unverifiedFlags &&
+                    sponsor.unverifiedFlags.length > 0) ||
+                    sponsor.websiteVerified === false) && (
+                    <div className="mt-4 rounded-md border border-amber-500/30 bg-amber-500/10 p-3">
+                      <p className="text-xs font-semibold text-amber-300">
+                        UNVERIFIED / INFERRED INFORMATION FLAGGED
+                      </p>
+                      <ul className="mt-2 list-disc space-y-1 pl-4 text-xs text-amber-200/85">
+                        {(sponsor.unverifiedFlags &&
+                        sponsor.unverifiedFlags.length > 0
+                          ? sponsor.unverifiedFlags
+                          : [
+                              "Some details (such as website or sponsorship options) are unverified and must not be presented as confirmed fact.",
+                            ]
+                        ).map((flag, idx) => (
+                          <li key={idx}>{flag}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 </div>
 
                 {/* Hunter contact information */}

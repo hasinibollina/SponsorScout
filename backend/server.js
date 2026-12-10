@@ -205,6 +205,20 @@ app.post("/api/contacts/lookup", async (req, res) => {
   }
 });
 
+// Outreach volume & follow-up policy limits
+const DAILY_EMAIL_MIN_TARGET = 20;
+const DAILY_EMAIL_MAX_LIMIT = 40;
+const MAX_FOLLOWUPS_PER_SPONSOR = 2;
+
+app.get("/api/outreach/limits", (req, res) => {
+  res.json({
+    success: true,
+    dailyMinTarget: DAILY_EMAIL_MIN_TARGET,
+    dailyMaxLimit: DAILY_EMAIL_MAX_LIMIT,
+    maxFollowUpsPerSponsor: MAX_FOLLOWUPS_PER_SPONSOR
+  });
+});
+
 // Generate a personalized sponsorship email using Tavily + Gemini
 app.post("/api/outreach/generate", async (req, res) => {
   try {
@@ -216,6 +230,11 @@ app.post("/api/outreach/generate", async (req, res) => {
       contactName,
       contactPosition,
       contactEmail,
+      verificationStatus,
+      actionType,
+      followUpNumber,
+      previousSubject,
+      previousMessage,
       eventName,
       eventDescription,
       description,
@@ -235,10 +254,26 @@ app.post("/api/outreach/generate", async (req, res) => {
       });
     }
 
+    const isFollowUp =
+      actionType === "follow_up" ||
+      actionType === "follow_up_1" ||
+      actionType === "follow_up_2";
+    const resolvedFollowUpNumber = isFollowUp
+      ? Number(followUpNumber) || 1
+      : 0;
+
+    if (isFollowUp && resolvedFollowUpNumber > MAX_FOLLOWUPS_PER_SPONSOR) {
+      return res.status(400).json({
+        success: false,
+        message: `Maximum of ${MAX_FOLLOWUPS_PER_SPONSOR} follow-ups allowed per sponsor.`
+      });
+    }
+
     let resolvedContactName = contactName || "";
     let resolvedContactPosition = contactPosition || "";
     let resolvedContactEmail = contactEmail || "";
     let resolvedWebsite = companyWebsite || "";
+    let resolvedVerificationStatus = verificationStatus || "";
     let hunterContact = null;
 
     if (!resolvedContactEmail || !resolvedContactName) {
@@ -255,6 +290,8 @@ app.post("/api/outreach/generate", async (req, res) => {
           resolvedContactEmail =
             resolvedContactEmail || lookedUp.contactEmail || "";
           resolvedWebsite = resolvedWebsite || lookedUp.resolvedWebsite || "";
+          resolvedVerificationStatus =
+            resolvedVerificationStatus || lookedUp.verificationStatus || "";
         }
       } catch (lookupError) {
         console.warn(
@@ -294,11 +331,23 @@ Information: ${item.content || "No details available"}
       `)
       .join("\n");
 
-    // STEP 2: Gemini uses the research to write the email
+    const outreachStageInstruction = isFollowUp
+      ? `This is FOLLOW-UP #${resolvedFollowUpNumber} of at most ${MAX_FOLLOWUPS_PER_SPONSOR}. Keep it concise and polite, referencing the earlier outreach${
+          previousSubject ? ` ("${previousSubject}")` : ""
+        }${
+          previousMessage
+            ? ` with brief context: "${String(previousMessage).slice(0, 300)}"`
+            : ""
+        }. Do not fabricate any reply or prior commitment.`
+      : "This is the INITIAL outreach email.";
+
+    // STEP 2: Gemini uses the research to write the email with strict anti-fabrication
     const prompt = `
 You are SponsorScout, an expert sponsorship outreach assistant.
 
-Write a professional, personalized sponsorship email using the research below.
+${outreachStageInstruction}
+
+Write a professional, personalized sponsorship email using ONLY verified details from the company details and Tavily research below.
 
 COMPANY DETAILS:
 Company: ${companyName}
@@ -323,28 +372,80 @@ Estimated budget: ${budget || "Not specified"}
 TAVILY RESEARCH:
 ${researchText}
 
-INSTRUCTIONS:
+STRICT ANTI-FABRICATION & VERIFICATION RULES:
 1. Address the email to the contact person if provided.
-2. Personalize the email using relevant company information.
-3. Explain why the company could be a suitable sponsor.
-4. Clearly communicate the event's sponsorship opportunity.
-5. Keep the tone professional, natural and persuasive.
-6. Do not invent facts, statistics, partnerships or company initiatives.
-7. If event details are missing, do not make them up. Use general wording.
-8. Do not include fake contact details.
-9. Return only the email body, without a subject line or explanations.
+2. NEVER fabricate company details, products, initiatives, statistics, partnerships, or past sponsorship options/history.
+3. Do NOT claim the company previously sponsored this event or similar events unless explicitly confirmed in TAVILY RESEARCH.
+4. Do NOT present unverified or assumed sponsorship programs as fact. Keep sponsorship proposals framed as opportunities for the event.
+5. If any company detail, past sponsorship reference, or fit assumption is uncertain or unverified, do NOT include it as fact in the email; instead list it inside "unverifiedFlags".
+6. Keep the tone professional, concise, natural, and persuasive.
+7. Return ONLY valid JSON with no markdown fences, following this exact schema:
+{
+  "emailBody": "Only the email body text without a subject line",
+  "verifiedFactsUsed": ["Fact directly supported by TAVILY RESEARCH or COMPANY DETAILS"],
+  "unverifiedFlags": ["Any unverified detail or gap that must be flagged for human review"]
+}
 `;
 
-    const generatedEmail = await analyzeWithGemini(prompt);
+    const rawResponse = await analyzeWithGemini(prompt);
+    let emailBody = rawResponse.trim();
+    let verifiedFactsUsed = [];
+    let unverifiedFlags = [];
+
+    try {
+      const cleaned = rawResponse
+        .replace(/```json/gi, "")
+        .replace(/```/g, "")
+        .trim();
+      const parsed = JSON.parse(cleaned);
+      if (parsed && typeof parsed.emailBody === "string" && parsed.emailBody.trim()) {
+        emailBody = parsed.emailBody.trim();
+      }
+      if (Array.isArray(parsed?.verifiedFactsUsed)) {
+        verifiedFactsUsed = parsed.verifiedFactsUsed.filter(
+          (item) => typeof item === "string" && item.trim()
+        );
+      }
+      if (Array.isArray(parsed?.unverifiedFlags)) {
+        unverifiedFlags = parsed.unverifiedFlags.filter(
+          (item) => typeof item === "string" && item.trim()
+        );
+      }
+    } catch {
+      unverifiedFlags.push(
+        "AI output did not return structured verification metadata; please review claims against the research sources."
+      );
+    }
+
+    if (!resolvedWebsite) {
+      unverifiedFlags.push(
+        "Company official website was not verified before generation."
+      );
+    }
+    if (!resolvedContactEmail) {
+      unverifiedFlags.push(
+        "No verified recipient contact email was resolved automatically."
+      );
+    } else if (
+      resolvedVerificationStatus &&
+      resolvedVerificationStatus !== "valid"
+    ) {
+      unverifiedFlags.push(
+        `Recipient email verification status is "${resolvedVerificationStatus}" (not confirmed valid).`
+      );
+    }
 
     res.json({
       success: true,
-      message: generatedEmail.trim(),
+      message: emailBody,
+      verifiedFactsUsed: [...new Set(verifiedFactsUsed)],
+      unverifiedFlags: [...new Set(unverifiedFlags)],
       contact: hunterContact
         ? {
             contactName: resolvedContactName || null,
             contactEmail: resolvedContactEmail || null,
             contactPosition: resolvedContactPosition || null,
+            verificationStatus: resolvedVerificationStatus || null,
             website: resolvedWebsite || null
           }
         : null,
