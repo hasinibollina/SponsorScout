@@ -3,6 +3,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import { supabase } from "../../lib/supabase";  
 
 export default function DiscoverPage() {
   const [form, setForm] = useState({
@@ -43,6 +44,7 @@ const [error, setError] = useState("");
   }
 
   
+
 async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
   e.preventDefault();
 
@@ -57,7 +59,7 @@ async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
 
   try {
     const response = await fetch(
-  `${process.env.NEXT_PUBLIC_API_URL}/api/sponsors/discover`,
+      `${process.env.NEXT_PUBLIC_API_URL}/api/sponsors/discover`,
       {
         method: "POST",
         headers: {
@@ -77,17 +79,44 @@ async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
       throw new Error("No sponsor results were received.");
     }
 
-    // Save AI-generated sponsor results
+    // Get the currently logged-in employee.
+    const { data: authData, error: authError } =
+      await supabase.auth.getUser();
+
+    if (authError || !authData.user) {
+      throw new Error("Please log in before saving discovery history.");
+    }
+
+    // Save this discovery permanently in Supabase.
+    const { data: savedDiscovery, error: saveError } = await supabase
+      .from("discovery_searches")
+      .insert({
+        employee_id: authData.user.id,
+        event_details: eventDetails,
+        sponsor_results: data.sponsors,
+      })
+      .select("id")
+      .single();
+
+    if (saveError || !savedDiscovery) {
+      throw new Error(
+        saveError?.message || "Could not save discovery history."
+      );
+    }
+
+    // Save results and the new discovery ID for the Results page.
     const serializedSponsors = JSON.stringify(data.sponsors);
     sessionStorage.setItem("sponsors", serializedSponsors);
     localStorage.setItem("sponsors", serializedSponsors);
 
-    // Save event details for the outreach email generator
+    sessionStorage.setItem("discoveryId", savedDiscovery.id);
+    localStorage.setItem("discoveryId", savedDiscovery.id);
+
+    // Save event details for the outreach email generator.
     const serializedEventDetails = JSON.stringify(eventDetails);
     sessionStorage.setItem("eventDetails", serializedEventDetails);
     localStorage.setItem("eventDetails", serializedEventDetails);
 
-    // Navigate to the Results page
     window.location.href = "/results";
 
   } catch (err) {
@@ -100,6 +129,7 @@ async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     setLoading(false);
   }
 }
+
 
 
   const inputStyle =

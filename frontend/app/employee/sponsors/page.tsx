@@ -4,6 +4,14 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "../../../lib/supabase";
 
+type EvidenceItem = {
+  claim: string;
+  category: "confirmed_sponsorship" | "general_company_info";
+  activityType: string;
+  sourceUrl: string;
+  verificationStatus?: string;
+};
+
 type Sponsor = {
   id: string;
   company_name: string;
@@ -17,6 +25,11 @@ type Sponsor = {
   initial_email_sent_at?: string | null;
   response_notes?: string | null;
   responded_at?: string | null;
+  verification_level?: "verified" | "partially_verified" | "unverified" | null;
+  verification_summary?: string | null;
+  evidence_items?: EvidenceItem[] | null;
+  research_sources?: string[] | null;
+  last_checked_at?: string | null;
 };
 
 type Claim = {
@@ -33,6 +46,11 @@ type DiscoveredSponsor = {
   contactPosition?: string | null;
   contactMatchType?: string | null;
   verificationStatus?: string | null;
+  verificationLevel?: "verified" | "partially_verified" | "unverified";
+  verificationSummary?: string;
+  evidenceItems?: EvidenceItem[];
+  sources?: string[];
+  lastCheckedAt?: string;
 };
 
 const API_URL =
@@ -224,7 +242,13 @@ export default function EmployeeSponsorsPage() {
       }
 
       if (!sponsorId) {
-        const { data: inserted, error: insertError } = await supabase
+        const resolvedLevel =
+          item.verificationLevel ||
+          ((item.sources || []).length > 0 ? "partially_verified" : "unverified");
+        const resolvedCheckedAt =
+          item.lastCheckedAt || new Date().toISOString();
+
+        let insertResult = await supabase
           .from("sponsors")
           .insert({
             company_name: companyName,
@@ -232,17 +256,59 @@ export default function EmployeeSponsorsPage() {
             website: item.website || null,
             contact_name: item.contactName || null,
             contact_email: item.contactEmail || null,
+            verification_level: resolvedLevel,
+            verification_summary: item.verificationSummary || null,
+            evidence_items: item.evidenceItems || [],
+            research_sources: item.sources || [],
+            last_checked_at: resolvedCheckedAt,
             status: "not_contacted",
             assigned_employee_id: null,
           })
           .select("id")
           .single();
 
-        if (insertError) {
-          throw new Error(insertError.message);
+        if (
+          insertResult.error &&
+          (insertResult.error.code === "PGRST204" ||
+            insertResult.error.message.includes("verification_level") ||
+            insertResult.error.message.includes("evidence_items"))
+        ) {
+          insertResult = await supabase
+            .from("sponsors")
+            .insert({
+              company_name: companyName,
+              category: item.industry || null,
+              website: item.website || null,
+              contact_name: item.contactName || null,
+              contact_email: item.contactEmail || null,
+              status: "not_contacted",
+              assigned_employee_id: null,
+            })
+            .select("id")
+            .single();
         }
 
-        sponsorId = inserted.id;
+        if (insertResult.error || !insertResult.data) {
+          throw new Error(
+            insertResult.error?.message || "Could not save sponsor."
+          );
+        }
+
+        sponsorId = insertResult.data.id;
+
+        if (item.evidenceItems && item.evidenceItems.length > 0) {
+          await supabase.from("sponsor_evidence").insert(
+            item.evidenceItems.map((ev) => ({
+              sponsor_id: sponsorId,
+              claim: ev.claim,
+              category: ev.category,
+              activity_type: ev.activityType || "company_profile",
+              source_url: ev.sourceUrl,
+              verification_status: ev.verificationStatus || resolvedLevel,
+              checked_at: resolvedCheckedAt,
+            }))
+          );
+        }
       }
 
       const { error: claimError } = await supabase
@@ -443,6 +509,88 @@ export default function EmployeeSponsorsPage() {
     setSaving(false);
   }
 
+  async function reverifySponsorEvidence(sponsor: Sponsor) {
+    setError("");
+    setSuccess("");
+    setSaving(true);
+
+    try {
+      const response = await fetch(`${API_URL}/api/sponsors/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          companyName: sponsor.company_name,
+          website: sponsor.website || null,
+        }),
+      });
+
+      const data = await response.json();
+      if (!response.ok || !data.success || !data.verification) {
+        throw new Error(
+          data.message || "Could not verify sponsor evidence."
+        );
+      }
+
+      const v = data.verification as {
+        verificationLevel: "verified" | "partially_verified" | "unverified";
+        verificationSummary: string;
+        evidenceItems: EvidenceItem[];
+        sources: string[];
+        website?: string | null;
+        lastCheckedAt: string;
+      };
+
+      const { error: updateError } = await supabase
+        .from("sponsors")
+        .update({
+          website: sponsor.website || v.website || null,
+          verification_level: v.verificationLevel,
+          verification_summary: v.verificationSummary,
+          evidence_items: v.evidenceItems || [],
+          research_sources: v.sources || [],
+          last_checked_at: v.lastCheckedAt,
+        })
+        .eq("id", sponsor.id)
+        .eq("assigned_employee_id", userId);
+
+      if (updateError) {
+        throw new Error(updateError.message);
+      }
+
+      await supabase
+        .from("sponsor_evidence")
+        .delete()
+        .eq("sponsor_id", sponsor.id);
+
+      if (v.evidenceItems && v.evidenceItems.length > 0) {
+        await supabase.from("sponsor_evidence").insert(
+          v.evidenceItems.map((ev) => ({
+            sponsor_id: sponsor.id,
+            claim: ev.claim,
+            category: ev.category,
+            activity_type: ev.activityType || "company_profile",
+            source_url: ev.sourceUrl,
+            verification_status: ev.verificationStatus || v.verificationLevel,
+            checked_at: v.lastCheckedAt,
+          }))
+        );
+      }
+
+      setSuccess(
+        `Evidence re-verified for ${sponsor.company_name}: ${v.verificationLevel.replaceAll("_", " ")}.`
+      );
+      await loadData();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Failed to re-verify sponsor evidence."
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function claimSponsor(sponsor: Sponsor) {
     setError("");
     setSuccess("");
@@ -575,6 +723,20 @@ export default function EmployeeSponsorsPage() {
 
                   <div className="mt-3 space-y-1 text-xs text-white/75">
                     <p>
+                      <span className="text-white/45">Verification:</span>{" "}
+                      <span className="capitalize text-amber-300">
+                        {(item.verificationLevel || "partially_verified").replaceAll(
+                          "_",
+                          " "
+                        )}
+                      </span>
+                      {item.lastCheckedAt
+                        ? ` · Checked ${new Date(
+                            item.lastCheckedAt
+                          ).toLocaleDateString()}`
+                        : ""}
+                    </p>
+                    <p>
                       <span className="text-white/45">Contact:</span>{" "}
                       {item.contactName || "Not listed"}
                       {item.contactPosition ? ` (${item.contactPosition})` : ""}
@@ -689,6 +851,7 @@ export default function EmployeeSponsorsPage() {
                   saving={saving}
                   onSave={updateContactDetails}
                   onSaveResponse={saveSponsorResponse}
+                  onReverify={reverifySponsorEvidence}
                   onLookupHunter={lookupContactWithHunter}
                   onPrepareOutreach={() =>
                     router.push(`/employee/submit?sponsorId=${sponsor.id}`)
@@ -750,6 +913,20 @@ export default function EmployeeSponsorsPage() {
                       </p>
                     )}
 
+                    <p className="mt-2 text-xs text-white/55">
+                      Verification:{" "}
+                      <span className="capitalize text-amber-300">
+                        {(
+                          sponsor.verification_level || "unverified"
+                        ).replaceAll("_", " ")}
+                      </span>
+                      {sponsor.last_checked_at
+                        ? ` · Checked ${new Date(
+                            sponsor.last_checked_at
+                          ).toLocaleDateString()}`
+                        : ""}
+                    </p>
+
                     {existingClaim ? (
                       <p className="mt-5 text-sm text-yellow-400">
                         Your request: {existingClaim.status}
@@ -779,6 +956,7 @@ function AssignedSponsorCard({
   saving,
   onSave,
   onSaveResponse,
+  onReverify,
   onLookupHunter,
   onPrepareOutreach,
 }: {
@@ -790,6 +968,7 @@ function AssignedSponsorCard({
     status: string,
     notes: string
   ) => Promise<void>;
+  onReverify: (sponsor: Sponsor) => Promise<void>;
   onLookupHunter: (
     companyName: string,
     website?: string | null
@@ -808,6 +987,9 @@ function AssignedSponsorCard({
   const [responseNotes, setResponseNotes] = useState(
     sponsor.response_notes || ""
   );
+  const [evidenceView, setEvidenceView] = useState<
+    "all" | "confirmed" | "general"
+  >("all");
   const [fetchingHunter, setFetchingHunter] = useState(false);
   const [cardNotice, setCardNotice] = useState("");
 
@@ -874,6 +1056,127 @@ function AssignedSponsorCard({
       <div className="mt-2 flex flex-wrap gap-3 text-xs text-white/60">
         <span>Status: {sponsor.status.replaceAll("_", " ")}</span>
         <span>Follow-ups: {sponsor.followup_count ?? 0} / 2</span>
+      </div>
+
+      {/* Verification & Evidence Tracking Section */}
+      <div className="mt-4 space-y-2 rounded-md border border-white/10 bg-[#111] p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span
+            className={`rounded-full border px-2.5 py-0.5 text-xs font-medium ${
+              sponsor.verification_level === "verified"
+                ? "border-green-500/40 bg-green-500/10 text-green-300"
+                : sponsor.verification_level === "partially_verified"
+                ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
+                : "border-red-500/40 bg-red-500/10 text-red-300"
+            }`}
+          >
+            {sponsor.verification_level === "verified"
+              ? "✓ Verified Information"
+              : sponsor.verification_level === "partially_verified"
+              ? "◐ Partially Verified Information"
+              : "⚠ Unverified Information"}
+          </span>
+
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => onReverify(sponsor)}
+            className="rounded border border-white/20 px-2.5 py-1 text-xs text-white/80 hover:border-[#B7352D] disabled:opacity-50"
+          >
+            {saving ? "Checking..." : "Re-verify Evidence"}
+          </button>
+        </div>
+
+        <p className="text-[11px] text-white/45">
+          Last checked:{" "}
+          {sponsor.last_checked_at
+            ? new Date(sponsor.last_checked_at).toLocaleString()
+            : "Not yet verified"}
+        </p>
+
+        {sponsor.verification_summary && (
+          <p className="text-xs text-white/70">{sponsor.verification_summary}</p>
+        )}
+
+        <div className="flex flex-wrap gap-1.5 pt-1">
+          {(
+            [
+              ["all", "All"],
+              ["confirmed", "Confirmed Sponsorship"],
+              ["general", "General Info"],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setEvidenceView(key)}
+              className={`rounded px-2 py-0.5 text-[11px] ${
+                evidenceView === key
+                  ? "bg-[#B7352D] text-white"
+                  : "border border-white/15 text-white/60"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {(() => {
+          const items = sponsor.evidence_items || [];
+          const filtered = items.filter((ev) =>
+            evidenceView === "all"
+              ? true
+              : evidenceView === "confirmed"
+              ? ev.category === "confirmed_sponsorship"
+              : ev.category === "general_company_info"
+          );
+
+          if (filtered.length === 0) {
+            return (
+              <p className="text-xs text-amber-200/80">
+                {evidenceView === "confirmed"
+                  ? "No confirmed sponsorship, partnership, event support, or CSR evidence could be verified."
+                  : "No evidence items recorded yet. Click Re-verify Evidence to check sources."}
+              </p>
+            );
+          }
+
+          return (
+            <ul className="space-y-1.5 pt-1">
+              {filtered.map((ev, idx) => (
+                <li
+                  key={idx}
+                  className="rounded border border-white/10 bg-[#181818] p-2 text-xs text-white/80"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={
+                        ev.category === "confirmed_sponsorship"
+                          ? "font-medium text-green-300"
+                          : "font-medium text-blue-300"
+                      }
+                    >
+                      {ev.category === "confirmed_sponsorship"
+                        ? `Confirmed (${ev.activityType.replaceAll("_", " ")})`
+                        : "General Company Info"}
+                    </span>
+                    {ev.sourceUrl && (
+                      <a
+                        href={ev.sourceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[#D65A50] underline"
+                      >
+                        Source ↗
+                      </a>
+                    )}
+                  </div>
+                  <p className="mt-1">{ev.claim}</p>
+                </li>
+              ))}
+            </ul>
+          );
+        })()}
       </div>
 
       <div className="mt-5 space-y-3 border-t border-white/10 pt-4">

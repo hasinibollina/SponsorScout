@@ -150,6 +150,14 @@ Each object must follow this structure:
   "sponsorshipBasis": "Potential sponsorship fit based on industry and services",
   "confirmedPastSponsorships": [],
   "verifiedInvolvement": [],
+  "evidenceItems": [
+    {
+      "claim": "Specific claim directly observed in the research",
+      "category": "confirmed_sponsorship",
+      "activityType": "previous_sponsorship",
+      "sourceUrl": "https://example.com/article"
+    }
+  ],
   "potentialSupport": ["Cloud Credits"],
   "relevanceScore": 85,
   "evidence": "Information found in the research",
@@ -163,6 +171,12 @@ Each object must follow this structure:
 IMPORTANT:
 - Do not fabricate or invent company details, products, CSR programs, past sponsorships, or commitments.
 - Do not claim that a company previously sponsored hackathons, hosted events, or supported student competitions unless WEB RESEARCH RESULTS explicitly provides evidence for it.
+- In evidenceItems:
+  - Use category "confirmed_sponsorship" ONLY for claims about previous sponsorships, partnerships, event support, or CSR activities explicitly backed by a sourceUrl from WEB RESEARCH RESULTS.
+  - Use category "general_company_info" for general company background, products, or industry facts backed by a sourceUrl from WEB RESEARCH RESULTS.
+  - activityType must be one of: "previous_sponsorship", "partnership", "event_support", "csr_activity", "company_profile".
+  - Every evidenceItem MUST include an exact sourceUrl copied from WEB RESEARCH RESULTS.
+  - If no sponsorship/CSR/partnership evidence exists, do NOT invent any confirmed_sponsorship items; include general_company_info items or leave evidenceItems empty and note it in unverifiedNotes.
 - Clearly distinguish sponsorshipBasis using ONLY one of these exact strings:
   1. "Confirmed past sponsorship activity" (ONLY when confirmedPastSponsorships has explicit evidence from WEB RESEARCH RESULTS)
   2. "Verified event or community involvement" (ONLY when verifiedInvolvement has explicit evidence from WEB RESEARCH RESULTS)
@@ -224,10 +238,43 @@ IMPORTANT:
     uniqueSponsors.push(sponsor);
   }
 
-  // Verify that every source URL actually appeared in the research.
-  const analyzedWithVerifiedSources = uniqueSponsors.map((sponsor) => {
+  // Verify that every source URL and evidence item actually appeared in the research.
+  const checkedAt = new Date().toISOString();
+  const analyzedWithVerifiedSources = uniqueSponsors.map((sponsor) =>
+    buildVerifiedSponsorRecord(sponsor, compactResults, checkedAt)
+  );
+
+  console.log(
+    `Sponsor analysis: Completed. Found ${analyzedWithVerifiedSources.length} unique sponsors.`
+  );
+
+  return { analyzedSponsors: analyzedWithVerifiedSources };
+}
+
+const VALID_ACTIVITY_TYPES = new Set([
+  "previous_sponsorship",
+  "partnership",
+  "event_support",
+  "csr_activity",
+  "company_profile",
+]);
+
+function isValidHttpUrl(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+function buildVerifiedSponsorRecord(sponsor, compactResults, checkedAt = new Date().toISOString()) {
+  const resultUrls = new Set(
+    (compactResults || []).map((result) => result.url).filter(Boolean)
+  );
+
   const relevantUrls = (sponsor.sourceUrls || []).filter((url) =>
-    compactResults.some((result) => result.url === url)
+    resultUrls.has(url)
   );
 
   let verifiedWebsite = null;
@@ -265,17 +312,90 @@ IMPORTANT:
     }
   }
 
+  const unverifiedFlags = Array.isArray(sponsor.unverifiedNotes)
+    ? sponsor.unverifiedNotes.filter((item) => typeof item === "string" && item.trim())
+    : [];
+
+  const verifiedEvidenceItems = [];
+  if (Array.isArray(sponsor.evidenceItems)) {
+    for (const item of sponsor.evidenceItems) {
+      if (!item || typeof item.claim !== "string" || !item.claim.trim()) {
+        continue;
+      }
+
+      const sourceUrl =
+        typeof item.sourceUrl === "string" &&
+        resultUrls.has(item.sourceUrl) &&
+        isValidHttpUrl(item.sourceUrl)
+          ? item.sourceUrl
+          : null;
+
+      if (!sourceUrl) {
+        unverifiedFlags.push(
+          `Claim could not be verified with a supporting source URL: "${item.claim.trim()}".`
+        );
+        continue;
+      }
+
+      const category =
+        item.category === "confirmed_sponsorship"
+          ? "confirmed_sponsorship"
+          : "general_company_info";
+
+      const activityType = VALID_ACTIVITY_TYPES.has(item.activityType)
+        ? item.activityType
+        : category === "confirmed_sponsorship"
+        ? "event_support"
+        : "company_profile";
+
+      verifiedEvidenceItems.push({
+        claim: item.claim.trim(),
+        category,
+        activityType,
+        sourceUrl,
+        verificationStatus: "verified",
+      });
+    }
+  }
+
+  // If Gemini returned general evidence and verified source URLs without structured evidenceItems,
+  // expose the source-backed general company summary without fabricating sponsorship claims.
+  if (
+    verifiedEvidenceItems.length === 0 &&
+    typeof sponsor.evidence === "string" &&
+    sponsor.evidence.trim() &&
+    relevantUrls.length > 0
+  ) {
+    verifiedEvidenceItems.push({
+      claim: sponsor.evidence.trim(),
+      category: "general_company_info",
+      activityType: "company_profile",
+      sourceUrl: relevantUrls[0],
+      verificationStatus: "partially_verified",
+    });
+  }
+
+  const confirmedEvidence = verifiedEvidenceItems.filter(
+    (item) => item.category === "confirmed_sponsorship"
+  );
+  const generalEvidence = verifiedEvidenceItems.filter(
+    (item) => item.category === "general_company_info"
+  );
+
   const verifiedFacts = Array.isArray(sponsor.verifiedFacts)
     ? sponsor.verifiedFacts.filter((item) => typeof item === "string" && item.trim())
     : [];
 
-  const confirmedPastSponsorships = Array.isArray(
-    sponsor.confirmedPastSponsorships
-  )
+  let confirmedPastSponsorships = Array.isArray(sponsor.confirmedPastSponsorships)
     ? sponsor.confirmedPastSponsorships.filter(
         (item) => typeof item === "string" && item.trim()
       )
     : [];
+
+  if (confirmedEvidence.length > 0) {
+    const evidenceClaims = confirmedEvidence.map((item) => item.claim);
+    confirmedPastSponsorships = [...new Set([...confirmedPastSponsorships, ...evidenceClaims])];
+  }
 
   const verifiedInvolvement = Array.isArray(sponsor.verifiedInvolvement)
     ? sponsor.verifiedInvolvement.filter(
@@ -283,24 +403,35 @@ IMPORTANT:
       )
     : [];
 
+  const allSources = [
+    ...new Set([
+      ...relevantUrls,
+      ...verifiedEvidenceItems.map((item) => item.sourceUrl),
+    ]),
+  ];
+
   let sponsorshipBasis = "Potential sponsorship fit based on industry and services";
   if (
-    sponsor.sponsorshipBasis === "Confirmed past sponsorship activity" &&
+    (sponsor.sponsorshipBasis === "Confirmed past sponsorship activity" ||
+      confirmedEvidence.some((item) => item.activityType === "previous_sponsorship")) &&
     confirmedPastSponsorships.length > 0 &&
-    relevantUrls.length > 0
+    allSources.length > 0
   ) {
     sponsorshipBasis = "Confirmed past sponsorship activity";
   } else if (
-    sponsor.sponsorshipBasis === "Verified event or community involvement" &&
-    verifiedInvolvement.length > 0 &&
-    relevantUrls.length > 0
+    (sponsor.sponsorshipBasis === "Verified event or community involvement" ||
+      confirmedEvidence.length > 0) &&
+    (verifiedInvolvement.length > 0 || confirmedEvidence.length > 0) &&
+    allSources.length > 0
   ) {
     sponsorshipBasis = "Verified event or community involvement";
   }
 
-  const unverifiedFlags = Array.isArray(sponsor.unverifiedNotes)
-    ? sponsor.unverifiedNotes.filter((item) => typeof item === "string" && item.trim())
-    : [];
+  if (confirmedEvidence.length === 0) {
+    unverifiedFlags.push(
+      "Confirmed past sponsorships, partnerships, event support, or CSR activities could not be verified from the retrieved sources."
+    );
+  }
 
   if (verifiedWebsite && !websiteVerified) {
     unverifiedFlags.push(
@@ -318,6 +449,24 @@ IMPORTANT:
     );
   }
 
+  let verificationLevel = "unverified";
+  let verificationSummary =
+    "Unverified information: supporting research evidence could not be verified from retrieved sources.";
+
+  if (allSources.length > 0 && verifiedEvidenceItems.length > 0) {
+    if (confirmedEvidence.length > 0 && websiteVerified) {
+      verificationLevel = "verified";
+      verificationSummary =
+        "Verified information: confirmed sponsorship, partnership, event support, or CSR evidence and official company sources were verified with source URLs.";
+    } else {
+      verificationLevel = "partially_verified";
+      verificationSummary =
+        confirmedEvidence.length > 0
+          ? "Partially verified information: sponsorship/partnership evidence is backed by source URLs, while the official company website was not directly verified in those sources."
+          : "Partially verified information: general company information is backed by source URLs, but previous sponsorships, partnerships, event support, or CSR activities could not be verified.";
+    }
+  }
+
   return {
     companyName: sponsor.companyName,
     industry: sponsor.industry,
@@ -325,6 +474,11 @@ IMPORTANT:
     sponsorshipBasis,
     confirmedPastSponsorships,
     verifiedInvolvement,
+    evidenceItems: verifiedEvidenceItems,
+    generalCompanyEvidence: generalEvidence,
+    verificationLevel,
+    verificationSummary,
+    lastCheckedAt: checkedAt,
     potentialSupport: Array.isArray(sponsor.potentialSupport)
       ? sponsor.potentialSupport
       : [],
@@ -334,16 +488,9 @@ IMPORTANT:
     unverifiedFlags: [...new Set(unverifiedFlags)],
     websiteVerified,
     hasUnverifiedInfo: unverifiedFlags.length > 0,
-    sources: [...new Set(relevantUrls)],
+    sources: allSources,
     website: verifiedWebsite,
   };
-});
-
-  console.log(
-    `Sponsor analysis: Completed. Found ${analyzedWithVerifiedSources.length} unique sponsors.`
-  );
-
-  return { analyzedSponsors: analyzedWithVerifiedSources };
 }
 
 
@@ -614,6 +761,105 @@ const sponsorWorkflow = new StateGraph(SponsorState)
 // Compile the workflow
 const sponsorGraph = sponsorWorkflow.compile();
 
+// Function to re-verify a single sponsor's evidence and research sources
+async function verifySponsorEvidence(companyName, website = null) {
+  if (!companyName || typeof companyName !== "string" || !companyName.trim()) {
+    throw new Error("Company name is required for verification.");
+  }
+
+  const trimmedName = companyName.trim();
+  const checkedAt = new Date().toISOString();
+
+  const queries = [
+    `"${trimmedName}" sponsorship OR partnership OR "event support" OR CSR`,
+    `"${trimmedName}" official website products services community`,
+  ];
+
+  const allResults = [];
+  const seenUrls = new Set();
+  for (const query of queries) {
+    try {
+      const results = await searchSponsors(query);
+      for (const item of results || []) {
+        if (!item?.url || seenUrls.has(item.url)) continue;
+        seenUrls.add(item.url);
+        allResults.push({
+          title: item.title || "",
+          url: item.url,
+          content: (item.content || "").slice(0, 1200),
+        });
+      }
+    } catch (error) {
+      console.warn(
+        `Verification search query failed for ${trimmedName}:`,
+        error.message
+      );
+    }
+  }
+
+  if (allResults.length === 0) {
+    return {
+      companyName: trimmedName,
+      verificationLevel: "unverified",
+      verificationSummary:
+        "Evidence could not be verified because no supporting research sources were found.",
+      sponsorshipBasis:
+        "Potential sponsorship fit based on industry and services",
+      evidenceItems: [],
+      confirmedPastSponsorships: [],
+      verifiedInvolvement: [],
+      verifiedFacts: [],
+      unverifiedFlags: [
+        "No supporting research sources could be retrieved to verify sponsorship history or company details.",
+      ],
+      sources: [],
+      website: website || null,
+      websiteVerified: false,
+      lastCheckedAt: checkedAt,
+    };
+  }
+
+  const prompt = `
+You are a strict sponsor evidence verification analyst.
+Verify sponsorship history, partnerships, event support, CSR activities, and general company facts for "${trimmedName}" using ONLY the supplied search results.
+
+SEARCH RESULTS:
+${JSON.stringify(allResults)}
+
+RULES:
+1. NEVER invent sponsorship history, company details, or URLs.
+2. Separate confirmed sponsorship/partnership/event/CSR evidence (category: "confirmed_sponsorship") from general company facts (category: "general_company_info").
+3. Every item in evidenceItems MUST cite an exact URL from SEARCH RESULTS in sourceUrl.
+4. If no previous sponsorship, partnership, event support, or CSR activity is explicitly supported, do NOT invent any; state that in unverifiedNotes.
+5. Return ONLY valid JSON matching this object structure (no markdown fences):
+{
+  "companyName": "${trimmedName}",
+  "industry": "Industry or Unknown",
+  "reason": "Brief verified fit summary",
+  "sponsorshipBasis": "Potential sponsorship fit based on industry and services",
+  "confirmedPastSponsorships": [],
+  "verifiedInvolvement": [],
+  "evidenceItems": [],
+  "potentialSupport": [],
+  "relevanceScore": 50,
+  "evidence": "Summary of what was found in the sources",
+  "verifiedFacts": [],
+  "unverifiedNotes": [],
+  "sourceUrls": [],
+  "officialWebsite": ${website ? JSON.stringify(website) : "null"}
+}
+`;
+
+  const response = await analyzeWithGemini(prompt);
+  const cleaned = response
+    .replace(/```json/gi, "")
+    .replace(/```/g, "")
+    .trim();
+  const parsed = JSON.parse(cleaned);
+
+  return buildVerifiedSponsorRecord(parsed, allResults, checkedAt);
+}
+
 // Function to run the complete agent
 async function discoverSponsors(event) {
   const result = await sponsorGraph.invoke({
@@ -631,6 +877,8 @@ module.exports = {
   rankSponsors,
   findSponsorContacts,
   lookupSponsorContactWithFallback,
+  buildVerifiedSponsorRecord,
+  verifySponsorEvidence,
   sponsorGraph,
   discoverSponsors
 };

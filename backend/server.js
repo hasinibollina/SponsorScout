@@ -6,7 +6,8 @@ const { searchSponsors } = require("./services/tavilyservice");
 const { analyzeWithGemini } = require("./services/geminiservice");
 const {
   discoverSponsors,
-  lookupSponsorContactWithFallback
+  lookupSponsorContactWithFallback,
+  verifySponsorEvidence
 } = require("./agent/sponsorgraph");
 
 
@@ -153,6 +154,42 @@ app.post("/api/test-agent", async (req, res) => {
     res.status(500).json({
       success: false,
       message: "Sponsor discovery failed.",
+      error: error.message
+    });
+  }
+});
+
+// Re-verify sponsor research evidence and sources on demand
+app.post("/api/sponsors/verify", async (req, res) => {
+  try {
+    const { companyName, website } = req.body || {};
+
+    if (
+      !companyName ||
+      typeof companyName !== "string" ||
+      companyName.trim().length < 2
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Company name is required for verification."
+      });
+    }
+
+    const verification = await verifySponsorEvidence(
+      companyName.trim(),
+      website || null
+    );
+
+    return res.json({
+      success: true,
+      verification
+    });
+  } catch (error) {
+    console.error("Sponsor verification failed:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to verify sponsor evidence right now.",
       error: error.message
     });
   }

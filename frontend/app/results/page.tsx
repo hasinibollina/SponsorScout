@@ -6,6 +6,14 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { supabase } from "../../lib/supabase";
 
+type EvidenceItem = {
+  claim: string;
+  category: "confirmed_sponsorship" | "general_company_info";
+  activityType: string;
+  sourceUrl: string;
+  verificationStatus?: string;
+};
+
 type Sponsor = {
   companyName: string;
   industry: string;
@@ -20,6 +28,10 @@ type Sponsor = {
   sponsorshipBasis?: string | null;
   confirmedPastSponsorships?: string[];
   verifiedInvolvement?: string[];
+  evidenceItems?: EvidenceItem[];
+  verificationLevel?: "verified" | "partially_verified" | "unverified";
+  verificationSummary?: string;
+  lastCheckedAt?: string;
   verifiedFacts?: string[];
   unverifiedFlags?: string[];
   websiteVerified?: boolean;
@@ -52,6 +64,9 @@ export default function ResultsPage() {
   const [loading, setLoading] = useState(true);
   const [claimingId, setClaimingId] = useState<number | null>(null);
   const [claimedIds, setClaimedIds] = useState<number[]>([]);
+  const [evidenceFilter, setEvidenceFilter] = useState<
+    Record<number, "all" | "confirmed" | "general">
+  >({});
   const [actionMessage, setActionMessage] = useState("");
   const [actionError, setActionError] = useState("");
 
@@ -121,6 +136,12 @@ export default function ResultsPage() {
       }
 
       if (!sponsorId) {
+        const resolvedLevel =
+          sponsor.verificationLevel ||
+          ((sponsor.sources || []).length > 0 ? "partially_verified" : "unverified");
+        const resolvedCheckedAt =
+          sponsor.lastCheckedAt || new Date().toISOString();
+
         let insertResult = await supabase
           .from("sponsors")
           .insert({
@@ -130,6 +151,11 @@ export default function ResultsPage() {
             contact_name: sponsor.contactName || null,
             contact_email: sponsor.contactEmail || null,
             unverified_flags: sponsor.unverifiedFlags || [],
+            verification_level: resolvedLevel,
+            verification_summary: sponsor.verificationSummary || null,
+            evidence_items: sponsor.evidenceItems || [],
+            research_sources: sponsor.sources || [],
+            last_checked_at: resolvedCheckedAt,
             status: "not_contacted",
             assigned_employee_id: null,
           })
@@ -139,7 +165,9 @@ export default function ResultsPage() {
         if (
           insertResult.error &&
           (insertResult.error.code === "PGRST204" ||
-            insertResult.error.message.includes("unverified_flags"))
+            insertResult.error.message.includes("unverified_flags") ||
+            insertResult.error.message.includes("verification_level") ||
+            insertResult.error.message.includes("evidence_items"))
         ) {
           insertResult = await supabase
             .from("sponsors")
@@ -163,6 +191,20 @@ export default function ResultsPage() {
         }
 
         sponsorId = insertResult.data.id;
+
+        if (sponsor.evidenceItems && sponsor.evidenceItems.length > 0) {
+          await supabase.from("sponsor_evidence").insert(
+            sponsor.evidenceItems.map((item) => ({
+              sponsor_id: sponsorId,
+              claim: item.claim,
+              category: item.category,
+              activity_type: item.activityType || "company_profile",
+              source_url: item.sourceUrl,
+              verification_status: item.verificationStatus || resolvedLevel,
+              checked_at: resolvedCheckedAt,
+            }))
+          );
+        }
       }
 
       const { error: claimError } = await supabase
@@ -233,15 +275,44 @@ export default function ResultsPage() {
     return sponsor.verificationStatus || "Not found";
   }
 
+  function getVerificationBadge(sponsor: Sponsor) {
+    const level =
+      sponsor.verificationLevel ||
+      ((sponsor.sources || []).length > 0 ? "partially_verified" : "unverified");
+
+    if (level === "verified") {
+      return {
+        label: "✓ Verified Information",
+        className:
+          "border-green-500/40 bg-green-500/10 text-green-300",
+      };
+    }
+    if (level === "partially_verified") {
+      return {
+        label: "◐ Partially Verified Information",
+        className:
+          "border-amber-500/40 bg-amber-500/10 text-amber-300",
+      };
+    }
+    return {
+      label: "⚠ Unverified Information",
+      className:
+        "border-red-500/40 bg-red-500/10 text-red-300",
+    };
+  }
+
   function exportCSV() {
     const header = [
       "Company",
       "Industry",
       "Relevance Score",
+      "Research Verification",
+      "Last Checked",
       "Sponsorship Basis",
       "Potential Support",
       "Reason",
       "Website",
+      "Research Sources",
       "Contact Name",
       "Contact Email",
       "Contact Page",
@@ -256,11 +327,16 @@ export default function ResultsPage() {
       sponsor.companyName,
       sponsor.industry,
       sponsor.relevanceScore,
+      getVerificationBadge(sponsor).label.replace(/^[✓◐⚠]\s*/, ""),
+      sponsor.lastCheckedAt
+        ? new Date(sponsor.lastCheckedAt).toISOString()
+        : "",
       sponsor.sponsorshipBasis ||
         "Potential sponsorship fit based on industry and services",
       (sponsor.potentialSupport || []).join(" · "),
       sponsor.reason,
       sponsor.website || "",
+      (sponsor.sources || []).join(" | "),
       sponsor.contactName || "",
       sponsor.contactEmail || "",
       sponsor.contactPageUrl || "",
@@ -460,7 +536,18 @@ export default function ResultsPage() {
               </div>
             )}
 
-            {displayedSponsors.map((sponsor, index) => (
+            {displayedSponsors.map((sponsor, index) => {
+              const verificationBadge = getVerificationBadge(sponsor);
+              const allEvidenceItems = sponsor.evidenceItems || [];
+              const confirmedItems = allEvidenceItems.filter(
+                (item) => item.category === "confirmed_sponsorship"
+              );
+              const generalItems = allEvidenceItems.filter(
+                (item) => item.category === "general_company_info"
+              );
+              const activeFilter = evidenceFilter[sponsor.id] || "all";
+
+              return (
               <article
                 key={sponsor.id}
                 className="rounded-lg border border-white/10 bg-[#181818] p-6 transition hover:border-[#B7352D]/60 md:p-7"
@@ -507,6 +594,21 @@ export default function ResultsPage() {
                     <p className="mt-1 text-xs text-white/40">
                       Illustrative match score
                     </p>
+
+                    <div className="mt-2 flex flex-col items-start gap-1 md:items-end">
+                      <span
+                        className={`rounded-full border px-3 py-0.5 text-xs font-medium ${verificationBadge.className}`}
+                      >
+                        {verificationBadge.label}
+                      </span>
+
+                      <span className="text-xs text-white/45">
+                        Last checked:{" "}
+                        {sponsor.lastCheckedAt
+                          ? new Date(sponsor.lastCheckedAt).toLocaleString()
+                          : "Current session"}
+                      </span>
+                    </div>
                   </div>
                 </div>
 
@@ -542,6 +644,134 @@ export default function ResultsPage() {
                     <span className="text-white/75">Potential support:</span>{" "}
                     {(sponsor.potentialSupport || []).join(" · ") || "Not specified"}
                   </p>
+
+                  {sponsor.verificationSummary && (
+                    <p className="mt-3 rounded-md border border-white/10 bg-[#111111] px-3 py-2 text-xs text-white/75">
+                      {sponsor.verificationSummary}
+                    </p>
+                  )}
+
+                  {/* Evidence & Source Distinction Panel */}
+                  <div className="mt-4 rounded-lg border border-white/10 bg-[#111111] p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-semibold tracking-wider text-white">
+                        SUPPORTING EVIDENCE &amp; SOURCES
+                      </p>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {(
+                          [
+                            ["all", "All Evidence"],
+                            [
+                              "confirmed",
+                              `Confirmed Sponsorship (${confirmedItems.length})`,
+                            ],
+                            [
+                              "general",
+                              `General Company Info (${generalItems.length})`,
+                            ],
+                          ] as const
+                        ).map(([value, label]) => (
+                          <button
+                            key={value}
+                            type="button"
+                            onClick={() =>
+                              setEvidenceFilter((prev) => ({
+                                ...prev,
+                                [sponsor.id]: value,
+                              }))
+                            }
+                            className={`rounded-md px-2.5 py-1 text-xs transition ${
+                              activeFilter === value
+                                ? "bg-[#B7352D] text-white"
+                                : "border border-white/15 text-white/60 hover:text-white"
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {(activeFilter === "all" ||
+                      activeFilter === "confirmed") && (
+                      <div className="mt-4">
+                        <p className="text-xs font-semibold text-green-400">
+                          CONFIRMED SPONSORSHIP / PARTNERSHIP / CSR EVIDENCE
+                        </p>
+
+                        {confirmedItems.length > 0 ? (
+                          <ul className="mt-2 space-y-2">
+                            {confirmedItems.map((item, idx) => (
+                              <li
+                                key={idx}
+                                className="rounded border border-green-500/20 bg-green-500/5 p-2.5 text-xs text-white/85"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="rounded bg-green-500/15 px-2 py-0.5 text-[11px] font-medium capitalize text-green-300">
+                                    {item.activityType.replaceAll("_", " ")}
+                                  </span>
+                                  <a
+                                    href={item.sourceUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-[#D65A50] underline"
+                                  >
+                                    Verify Source ↗
+                                  </a>
+                                </div>
+                                <p className="mt-1.5 leading-5">{item.claim}</p>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="mt-2 rounded border border-amber-500/20 bg-amber-500/5 p-2.5 text-xs text-amber-200/85">
+                            No confirmed evidence of previous sponsorships,
+                            partnerships, event support, or CSR activities could
+                            be verified from the retrieved sources.
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {(activeFilter === "all" || activeFilter === "general") && (
+                      <div className="mt-4">
+                        <p className="text-xs font-semibold text-blue-300">
+                          GENERAL COMPANY INFORMATION
+                        </p>
+
+                        {generalItems.length > 0 ? (
+                          <ul className="mt-2 space-y-2">
+                            {generalItems.map((item, idx) => (
+                              <li
+                                key={idx}
+                                className="rounded border border-blue-500/20 bg-blue-500/5 p-2.5 text-xs text-white/80"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="rounded bg-blue-500/15 px-2 py-0.5 text-[11px] font-medium text-blue-300">
+                                    General company info
+                                  </span>
+                                  <a
+                                    href={item.sourceUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-[#D65A50] underline"
+                                  >
+                                    Source ↗
+                                  </a>
+                                </div>
+                                <p className="mt-1.5 leading-5">{item.claim}</p>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="mt-2 text-xs text-white/45">
+                            No separate general company profile items recorded.
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
 
                   {sponsor.confirmedPastSponsorships &&
                     sponsor.confirmedPastSponsorships.length > 0 && (
@@ -792,7 +1022,8 @@ export default function ResultsPage() {
                   </button>
                 </div>
               </article>
-            ))}
+              );
+            })}
           </div>
 
           {/* Bottom actions */}
