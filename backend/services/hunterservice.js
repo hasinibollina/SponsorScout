@@ -125,43 +125,25 @@ async function fetchHunterDomainSearch(params, apiKey) {
   return null;
 }
 
-function getContactCategoryAndPriority(contact) {
-  const emailPrefix = (contact.value || "").split("@")[0].toLowerCase();
-  const department = (contact.department || "").toLowerCase();
-  const details = `${contact.position || ""} ${department} ${emailPrefix}`.toLowerCase();
+// Strict role/department relevance filter for Hunter contacts.
+function getContactCategory(contact) {
+  const details = `${contact.position || ""} ${
+    contact.department || ""
+  }`.toLowerCase();
 
   if (
-    /sponsor|sponsorship|partnership|partner|alliances|corporate.?relations|csr|community.?partner/.test(
-      details
-    )
+    /sponsor|sponsorship|partnership|alliances|corporate relations/.test(details)
   ) {
-    return { category: "Sponsorship / Partnerships", priority: 4 };
+    return "Sponsorship / Partnerships";
   }
 
   if (
-    /marketing|business.?development|bizdev|community|brand|events|outreach|growth|\bpr\b|public.?relations|communication|devrel|developer.?relations/.test(
-      details
-    )
+    /marketing|business development|community|brand|events/.test(details)
   ) {
-    return { category: "Marketing / Business Development", priority: 3 };
+    return "Marketing / Business Development";
   }
 
-  if (
-    /founder|chief|ceo|cmo|vp|head|director|manager|lead|executive|sales|contact|info|hello|connect|media|press|office|team/.test(
-      details
-    ) ||
-    ["management", "executive", "communication", "sales"].includes(department)
-  ) {
-    return { category: "Leadership / General", priority: 2 };
-  }
-
-  return { category: "Company Contact", priority: 1 };
-}
-
-function getVerificationRank(status) {
-  if (status === "valid") return 3;
-  if (status === "accept_all") return 2;
-  return 1;
+  return null;
 }
 
 async function searchSponsorContact(companyName, website = null) {
@@ -190,7 +172,7 @@ async function searchSponsorContact(companyName, website = null) {
   }
 
   let matchedResult = null;
-  let usableContacts = [];
+  let allReturnedEmails = [];
 
   for (const query of queries) {
     const params = new URLSearchParams({ limit: "10" });
@@ -198,18 +180,14 @@ async function searchSponsorContact(companyName, website = null) {
 
     try {
       const result = await fetchHunterDomainSearch(params, apiKey);
-      const emails = (result?.data?.emails || []).filter(
-        (contact) =>
-          contact.value && contact.verification?.status !== "invalid"
-      );
+      const emails = result?.data?.emails || [];
 
       if (emails.length > 0) {
         matchedResult = result;
-        usableContacts = emails;
+        allReturnedEmails = emails;
         break;
       }
     } catch (error) {
-      // If a specific domain or company lookup returns 400/404, try the next fallback query.
       if (error.status === 400 || error.status === 404) {
         console.warn(
           `Hunter lookup (${query.type}=${query.value}) returned ${error.status}, trying fallback...`
@@ -225,42 +203,42 @@ async function searchSponsorContact(companyName, website = null) {
     }
   }
 
-  if (usableContacts.length === 0) {
-    console.log(`No usable contact found in Hunter for: ${companyName}`);
+  if (allReturnedEmails.length === 0) {
+    console.log(`Hunter returned no emails for: ${companyName}`);
     return null;
   }
 
-  const rankedContacts = usableContacts
-    .map((contact) => {
-      const { category, priority } = getContactCategoryAndPriority(contact);
-      const verificationRank = getVerificationRank(
-        contact.verification?.status
-      );
-      const hasName = contact.first_name || contact.last_name ? 1 : 0;
-      const isPersonal = contact.type === "personal" ? 1 : 0;
-      const confidence = Number(contact.confidence) || 0;
+  // Strictly accept only Hunter-verified valid emails matching relevant roles/departments.
+  const validContacts = allReturnedEmails.filter(
+    (contact) => contact.value && contact.verification?.status === "valid"
+  );
 
-      return {
-        contact,
-        category,
-        priority,
-        verificationRank,
-        hasName,
-        isPersonal,
-        confidence,
-      };
-    })
-    .sort((a, b) => {
-      if (b.priority !== a.priority) return b.priority - a.priority;
-      if (b.verificationRank !== a.verificationRank) {
-        return b.verificationRank - a.verificationRank;
-      }
-      if (b.isPersonal !== a.isPersonal) return b.isPersonal - a.isPersonal;
-      if (b.hasName !== a.hasName) return b.hasName - a.hasName;
-      return b.confidence - a.confidence;
-    });
+  const relevantContacts = validContacts
+    .map((contact) => ({
+      contact,
+      category: getContactCategory(contact),
+    }))
+    .filter((item) => item.category !== null);
 
-  const { contact, category } = rankedContacts[0];
+  if (relevantContacts.length === 0) {
+    console.log(
+      `No suitable verified sponsorship/marketing contact found in Hunter for: ${companyName}`
+    );
+    return null;
+  }
+
+  const priority = {
+    "Sponsorship / Partnerships": 2,
+    "Marketing / Business Development": 1,
+  };
+
+  relevantContacts.sort((a, b) => {
+    const priDiff = priority[b.category] - priority[a.category];
+    if (priDiff !== 0) return priDiff;
+    return (Number(b.contact.confidence) || 0) - (Number(a.contact.confidence) || 0);
+  });
+
+  const { contact, category } = relevantContacts[0];
   const resolvedDomain = matchedResult?.data?.domain || domain || null;
 
   return {
@@ -270,8 +248,9 @@ async function searchSponsorContact(companyName, website = null) {
     contactEmail: contact.value,
     contactPosition: contact.position || null,
     contactDepartment: contact.department || null,
-    verificationStatus: contact.verification?.status || "unknown",
+    verificationStatus: contact.verification.status,
     contactMatchType: category,
+    contactPageUrl: null,
     contactSources: (contact.sources || [])
       .slice(0, 3)
       .map((source) => source.uri)
@@ -285,4 +264,5 @@ module.exports = {
   searchSponsorContact,
   extractCompanyDomain,
   isBlockedDomain,
+  getContactCategory,
 };

@@ -1,6 +1,9 @@
 
 const { StateGraph, Annotation, START, END } = require("@langchain/langgraph");
-const { searchSponsors } = require("../services/tavilyservice");
+const {
+  searchSponsors,
+  searchContactWithTavily,
+} = require("../services/tavilyservice");
 const { analyzeWithGemini } = require("../services/geminiservice");
 const {
   searchSponsorContact,
@@ -144,6 +147,9 @@ Each object must follow this structure:
   "companyName": "Company name",
   "industry": "Industry",
   "reason": "Why this company may fit the event",
+  "sponsorshipBasis": "Potential sponsorship fit based on industry and services",
+  "confirmedPastSponsorships": [],
+  "verifiedInvolvement": [],
   "potentialSupport": ["Cloud Credits"],
   "relevanceScore": 85,
   "evidence": "Information found in the research",
@@ -156,6 +162,12 @@ Each object must follow this structure:
 
 IMPORTANT:
 - Do not fabricate or invent company details, products, CSR programs, past sponsorships, or commitments.
+- Do not claim that a company previously sponsored hackathons, hosted events, or supported student competitions unless WEB RESEARCH RESULTS explicitly provides evidence for it.
+- Clearly distinguish sponsorshipBasis using ONLY one of these exact strings:
+  1. "Confirmed past sponsorship activity" (ONLY when confirmedPastSponsorships has explicit evidence from WEB RESEARCH RESULTS)
+  2. "Verified event or community involvement" (ONLY when verifiedInvolvement has explicit evidence from WEB RESEARCH RESULTS)
+  3. "Potential sponsorship fit based on industry and services" (when fit is inferred from industry/products without confirmed sponsorship history)
+- Never present relevanceScore as proof of sponsorship interest; it is strictly an illustrative match score.
 - Do not present unverified or inferred sponsorship options as confirmed facts.
 - Put only strictly observed facts from this batch's research in verifiedFacts.
 - Put any inferred assumptions or unverified details (such as unconfirmed support types or past sponsorship uncertainty) in unverifiedNotes.
@@ -257,6 +269,35 @@ IMPORTANT:
     ? sponsor.verifiedFacts.filter((item) => typeof item === "string" && item.trim())
     : [];
 
+  const confirmedPastSponsorships = Array.isArray(
+    sponsor.confirmedPastSponsorships
+  )
+    ? sponsor.confirmedPastSponsorships.filter(
+        (item) => typeof item === "string" && item.trim()
+      )
+    : [];
+
+  const verifiedInvolvement = Array.isArray(sponsor.verifiedInvolvement)
+    ? sponsor.verifiedInvolvement.filter(
+        (item) => typeof item === "string" && item.trim()
+      )
+    : [];
+
+  let sponsorshipBasis = "Potential sponsorship fit based on industry and services";
+  if (
+    sponsor.sponsorshipBasis === "Confirmed past sponsorship activity" &&
+    confirmedPastSponsorships.length > 0 &&
+    relevantUrls.length > 0
+  ) {
+    sponsorshipBasis = "Confirmed past sponsorship activity";
+  } else if (
+    sponsor.sponsorshipBasis === "Verified event or community involvement" &&
+    verifiedInvolvement.length > 0 &&
+    relevantUrls.length > 0
+  ) {
+    sponsorshipBasis = "Verified event or community involvement";
+  }
+
   const unverifiedFlags = Array.isArray(sponsor.unverifiedNotes)
     ? sponsor.unverifiedNotes.filter((item) => typeof item === "string" && item.trim())
     : [];
@@ -281,6 +322,9 @@ IMPORTANT:
     companyName: sponsor.companyName,
     industry: sponsor.industry,
     reason: sponsor.reason,
+    sponsorshipBasis,
+    confirmedPastSponsorships,
+    verifiedInvolvement,
     potentialSupport: Array.isArray(sponsor.potentialSupport)
       ? sponsor.potentialSupport
       : [],
@@ -368,12 +412,64 @@ function rankSponsors(state) {
     }));
   return { finalSponsors };
 }
-// Node 5: Find verified sponsor contacts using Hunter
+// Node 5: Find sponsor contacts (Hunter first, Tavily fallback)
+
+async function lookupSponsorContactWithFallback(companyName, website = null) {
+  if (!companyName || typeof companyName !== "string" || !companyName.trim()) {
+    return null;
+  }
+
+  const trimmedName = companyName.trim();
+
+  // 1. Always try Hunter first (strictly verified + role-filtered)
+  try {
+    const hunterContact = await searchSponsorContact(trimmedName, website);
+    if (hunterContact) {
+      return {
+        ...hunterContact,
+        contactSources: (hunterContact.contactSources || []).slice(0, 3),
+      };
+    }
+  } catch (hunterError) {
+    console.error(
+      `Hunter contact lookup failed for ${trimmedName}:`,
+      hunterError.message
+    );
+  }
+
+  // 2. Fall back to Tavily only when Hunter returns no suitable contact (or errors)
+  console.log(`Falling back to Tavily contact discovery for: ${trimmedName}`);
+  try {
+    const tavilyContact = await searchContactWithTavily(trimmedName, website);
+    if (tavilyContact) {
+      return {
+        ...tavilyContact,
+        contactSources: (tavilyContact.contactSources || []).slice(0, 3),
+      };
+    }
+  } catch (tavilyError) {
+    console.error(
+      `Tavily fallback contact lookup failed for ${trimmedName}:`,
+      tavilyError.message
+    );
+  }
+
+  return null;
+}
 
 async function findSponsorContacts(state) {
-  console.log("Finding sponsor contacts using Hunter...");
+  console.log("Finding sponsor contacts (Hunter first, Tavily fallback)...");
 
-  const sponsors = state.finalSponsors || [];
+  // Ensure one company never receives duplicate contact lookups.
+  const sponsors = [];
+  const seenCompanies = new Set();
+  for (const sponsor of state.finalSponsors || []) {
+    const key = (sponsor.companyName || "").trim().toLowerCase();
+    if (!key || seenCompanies.has(key)) continue;
+    seenCompanies.add(key);
+    sponsors.push(sponsor);
+  }
+
   const sponsorsWithContacts = [];
   const batchSize = 3;
 
@@ -382,16 +478,16 @@ async function findSponsorContacts(state) {
     const batchResults = await Promise.all(
       batch.map(async (sponsor) => {
         try {
-          const contact = await searchSponsorContact(
+          const contact = await lookupSponsorContactWithFallback(
             sponsor.companyName,
             sponsor.website || null
           );
 
           if (!contact) {
-            console.log(`No usable contact found: ${sponsor.companyName}`);
+            console.log(`No suitable contact found: ${sponsor.companyName}`);
             const nextFlags = [
               ...(sponsor.unverifiedFlags || []),
-              "No verified contact email was found via Hunter.",
+              "No suitable contact was found by Hunter or Tavily.",
             ];
 
             return {
@@ -402,6 +498,7 @@ async function findSponsorContacts(state) {
               contactDepartment: null,
               verificationStatus: null,
               contactMatchType: null,
+              contactPageUrl: null,
               contactSources: [],
               contactProvider: null,
               unverifiedFlags: [...new Set(nextFlags)],
@@ -411,20 +508,25 @@ async function findSponsorContacts(state) {
 
           const { resolvedWebsite, ...contactFields } = contact;
           const nextFlags = [...(sponsor.unverifiedFlags || [])];
-          if (contactFields.verificationStatus !== "valid") {
+          if (contactFields.contactProvider === "Tavily") {
             nextFlags.push(
-              `Contact email verification is "${contactFields.verificationStatus || "unknown"}" (not confirmed valid).`
+              "Contact information was gathered via Tavily from public sources and is not verified by Hunter."
             );
           }
 
           console.log(
-            `Suitable contact found: ${sponsor.companyName} | ${contactFields.contactName || contactFields.contactEmail} | ${contactFields.contactPosition || "N/A"} | ${contactFields.contactMatchType}`
+            `Contact found via ${contactFields.contactProvider}: ${sponsor.companyName} | ${
+              contactFields.contactName ||
+              contactFields.contactEmail ||
+              contactFields.contactPageUrl
+            } | ${contactFields.contactMatchType}`
           );
 
           return {
             ...sponsor,
             website: sponsor.website || resolvedWebsite || null,
             ...contactFields,
+            contactSources: (contactFields.contactSources || []).slice(0, 3),
             unverifiedFlags: [...new Set(nextFlags)],
             hasUnverifiedInfo: nextFlags.length > 0,
           };
@@ -435,7 +537,7 @@ async function findSponsorContacts(state) {
           );
           const nextFlags = [
             ...(sponsor.unverifiedFlags || []),
-            "Contact lookup could not be verified.",
+            "Contact lookup could not be completed.",
           ];
 
           return {
@@ -446,6 +548,7 @@ async function findSponsorContacts(state) {
             contactDepartment: null,
             verificationStatus: null,
             contactMatchType: null,
+            contactPageUrl: null,
             contactSources: [],
             contactProvider: null,
             unverifiedFlags: [...new Set(nextFlags)],
@@ -526,6 +629,8 @@ module.exports = {
   researchSponsors,
   analyzeSponsors,
   rankSponsors,
+  findSponsorContacts,
+  lookupSponsorContactWithFallback,
   sponsorGraph,
   discoverSponsors
 };

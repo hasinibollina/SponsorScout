@@ -4,8 +4,10 @@ const cors = require("cors");
 require("dotenv").config();
 const { searchSponsors } = require("./services/tavilyservice");
 const { analyzeWithGemini } = require("./services/geminiservice");
-const { discoverSponsors } = require("./agent/sponsorgraph");
-const { searchSponsorContact } = require("./services/hunterservice");
+const {
+  discoverSponsors,
+  lookupSponsorContactWithFallback
+} = require("./agent/sponsorgraph");
 
 
 const app = express();
@@ -172,7 +174,7 @@ app.post("/api/contacts/lookup", async (req, res) => {
       });
     }
 
-    const contact = await searchSponsorContact(
+    const contact = await lookupSponsorContactWithFallback(
       companyName.trim(),
       website || null
     );
@@ -274,28 +276,32 @@ app.post("/api/outreach/generate", async (req, res) => {
     let resolvedContactEmail = contactEmail || "";
     let resolvedWebsite = companyWebsite || "";
     let resolvedVerificationStatus = verificationStatus || "";
-    let hunterContact = null;
+    let resolvedContactPageUrl = "";
+    let resolvedContactProvider = "";
+    let discoveredContact = null;
 
     if (!resolvedContactEmail || !resolvedContactName) {
       try {
-        const lookedUp = await searchSponsorContact(
+        const lookedUp = await lookupSponsorContactWithFallback(
           companyName,
           resolvedWebsite || null
         );
         if (lookedUp) {
-          hunterContact = lookedUp;
+          discoveredContact = lookedUp;
           resolvedContactName = resolvedContactName || lookedUp.contactName || "";
           resolvedContactPosition =
             resolvedContactPosition || lookedUp.contactPosition || "";
           resolvedContactEmail =
             resolvedContactEmail || lookedUp.contactEmail || "";
+          resolvedContactPageUrl = lookedUp.contactPageUrl || "";
+          resolvedContactProvider = lookedUp.contactProvider || "";
           resolvedWebsite = resolvedWebsite || lookedUp.resolvedWebsite || "";
           resolvedVerificationStatus =
             resolvedVerificationStatus || lookedUp.verificationStatus || "";
         }
       } catch (lookupError) {
         console.warn(
-          `Pre-generation Hunter lookup skipped for ${companyName}:`,
+          `Pre-generation contact lookup skipped for ${companyName}:`,
           lookupError.message
         );
       }
@@ -440,12 +446,14 @@ STRICT ANTI-FABRICATION & VERIFICATION RULES:
       message: emailBody,
       verifiedFactsUsed: [...new Set(verifiedFactsUsed)],
       unverifiedFlags: [...new Set(unverifiedFlags)],
-      contact: hunterContact
+      contact: discoveredContact
         ? {
             contactName: resolvedContactName || null,
             contactEmail: resolvedContactEmail || null,
+            contactPageUrl: resolvedContactPageUrl || null,
             contactPosition: resolvedContactPosition || null,
             verificationStatus: resolvedVerificationStatus || null,
+            contactProvider: resolvedContactProvider || null,
             website: resolvedWebsite || null
           }
         : null,

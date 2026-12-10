@@ -17,14 +17,18 @@ type Sponsor = {
   website?: string;
 
   // Verification & anti-fabrication metadata
+  sponsorshipBasis?: string | null;
+  confirmedPastSponsorships?: string[];
+  verifiedInvolvement?: string[];
   verifiedFacts?: string[];
   unverifiedFlags?: string[];
   websiteVerified?: boolean;
   hasUnverifiedInfo?: boolean;
 
-  // Hunter contact information
+  // Contact discovery information (Hunter or Tavily fallback)
   contactName?: string | null;
   contactEmail?: string | null;
+  contactPageUrl?: string | null;
   contactPosition?: string | null;
   contactDepartment?: string | null;
   contactMatchType?: string | null;
@@ -213,18 +217,38 @@ export default function ResultsPage() {
     );
   }
 
+  function formatVerificationLabel(sponsor: Sponsor) {
+    if (
+      sponsor.contactProvider === "Hunter" &&
+      sponsor.verificationStatus === "valid"
+    ) {
+      return "Hunter Verified";
+    }
+    if (sponsor.verificationStatus === "publicly_listed") {
+      return "Publicly listed (Not verified by Hunter)";
+    }
+    if (sponsor.verificationStatus === "contact_page_only") {
+      return "Official contact page (No public email)";
+    }
+    return sponsor.verificationStatus || "Not found";
+  }
+
   function exportCSV() {
     const header = [
       "Company",
       "Industry",
       "Relevance Score",
+      "Sponsorship Basis",
       "Potential Support",
       "Reason",
       "Website",
       "Contact Name",
       "Contact Email",
+      "Contact Page",
       "Contact Position",
+      "Contact Department",
       "Contact Type",
+      "Contact Provider",
       "Email Verification",
     ];
 
@@ -232,14 +256,19 @@ export default function ResultsPage() {
       sponsor.companyName,
       sponsor.industry,
       sponsor.relevanceScore,
+      sponsor.sponsorshipBasis ||
+        "Potential sponsorship fit based on industry and services",
       (sponsor.potentialSupport || []).join(" · "),
       sponsor.reason,
       sponsor.website || "",
       sponsor.contactName || "",
       sponsor.contactEmail || "",
+      sponsor.contactPageUrl || "",
       sponsor.contactPosition || "",
+      sponsor.contactDepartment || "",
       sponsor.contactMatchType || "",
-      sponsor.verificationStatus || "Not found",
+      sponsor.contactProvider || "",
+      formatVerificationLabel(sponsor),
     ]);
 
     const csv = [header, ...rows]
@@ -334,9 +363,11 @@ export default function ResultsPage() {
           <div className="mt-9 rounded-md border border-[#B7352D]/40 bg-[#B7352D]/10 px-5 py-4">
             <p className="text-sm leading-6 text-[#E58A82]">
               <strong>Research notice:</strong> These are potential
-              sponsorship matches, not confirmed sponsorship offers or
-              company interest. Contact emails are displayed as verified
-              only when Hunter returns a valid verification status.
+              sponsorship matches with illustrative match scores, not confirmed
+              sponsorship offers or company interest. Contacts are marked
+              Hunter Verified only when Hunter returns a valid verification
+              status; Tavily fallback contacts are publicly listed and not
+              verified by Hunter.
             </p>
           </div>
 
@@ -481,9 +512,27 @@ export default function ResultsPage() {
 
                 {/* Match information */}
                 <div className="mt-6 border-t border-white/10 pt-5">
-                  <p className="text-xs font-semibold tracking-wider text-white">
-                    WHY THIS COMPANY MAY FIT
-                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold tracking-wider text-white">
+                      WHY THIS COMPANY MAY FIT
+                    </p>
+
+                    {sponsor.sponsorshipBasis && (
+                      <span
+                        className={`rounded-full border px-3 py-0.5 text-xs ${
+                          sponsor.sponsorshipBasis ===
+                          "Confirmed past sponsorship activity"
+                            ? "border-green-500/40 bg-green-500/10 text-green-300"
+                            : sponsor.sponsorshipBasis ===
+                              "Verified event or community involvement"
+                            ? "border-blue-500/40 bg-blue-500/10 text-blue-300"
+                            : "border-white/15 bg-white/5 text-white/70"
+                        }`}
+                      >
+                        {sponsor.sponsorshipBasis}
+                      </span>
+                    )}
+                  </div>
 
                   <p className="mt-2 text-sm leading-6 text-white/65">
                     {sponsor.reason}
@@ -493,6 +542,34 @@ export default function ResultsPage() {
                     <span className="text-white/75">Potential support:</span>{" "}
                     {(sponsor.potentialSupport || []).join(" · ") || "Not specified"}
                   </p>
+
+                  {sponsor.confirmedPastSponsorships &&
+                    sponsor.confirmedPastSponsorships.length > 0 && (
+                      <div className="mt-4 rounded-md border border-green-500/25 bg-green-500/5 p-3">
+                        <p className="text-xs font-semibold text-green-400">
+                          CONFIRMED PAST SPONSORSHIP ACTIVITY
+                        </p>
+                        <ul className="mt-2 list-disc space-y-1 pl-4 text-xs text-white/75">
+                          {sponsor.confirmedPastSponsorships.map((item, idx) => (
+                            <li key={idx}>{item}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                  {sponsor.verifiedInvolvement &&
+                    sponsor.verifiedInvolvement.length > 0 && (
+                      <div className="mt-4 rounded-md border border-blue-500/25 bg-blue-500/5 p-3">
+                        <p className="text-xs font-semibold text-blue-300">
+                          VERIFIED EVENT OR COMMUNITY INVOLVEMENT
+                        </p>
+                        <ul className="mt-2 list-disc space-y-1 pl-4 text-xs text-white/75">
+                          {sponsor.verifiedInvolvement.map((item, idx) => (
+                            <li key={idx}>{item}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
 
                   {sponsor.verifiedFacts && sponsor.verifiedFacts.length > 0 && (
                     <div className="mt-4 rounded-md border border-green-500/20 bg-green-500/5 p-3">
@@ -529,21 +606,25 @@ export default function ResultsPage() {
                   )}
                 </div>
 
-                {/* Hunter contact information */}
+                {/* Contact discovery information (Hunter or Tavily fallback) */}
                 <div className="mt-6 rounded-lg border border-white/10 bg-[#111111] p-5">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <p className="text-xs font-semibold tracking-wider text-white">
                       CONTACT INFORMATION
                     </p>
 
-                    {sponsor.contactProvider && (
-                      <span className="rounded-full border border-white/15 px-3 py-1 text-xs text-white/60">
-                        {sponsor.contactProvider}
+                    {sponsor.contactProvider ? (
+                      <span className="rounded-full border border-white/15 px-3 py-1 text-xs text-white/70">
+                        Provider: {sponsor.contactProvider}
+                      </span>
+                    ) : (
+                      <span className="rounded-full border border-white/10 px-3 py-1 text-xs text-white/45">
+                        Unavailable
                       </span>
                     )}
                   </div>
 
-                  {sponsor.contactEmail ? (
+                  {sponsor.contactEmail || sponsor.contactPageUrl ? (
                     <div className="mt-4 space-y-3">
                       {sponsor.contactName && (
                         <p className="text-sm text-white/80">
@@ -552,15 +633,31 @@ export default function ResultsPage() {
                         </p>
                       )}
 
-                      <p className="text-sm text-white/80">
-                        <span className="text-white/45">Email:</span>{" "}
-                        <a
-                          href={`mailto:${sponsor.contactEmail}`}
-                          className="break-all text-[#D65A50] underline"
-                        >
-                          {sponsor.contactEmail}
-                        </a>
-                      </p>
+                      {sponsor.contactEmail && (
+                        <p className="text-sm text-white/80">
+                          <span className="text-white/45">Email:</span>{" "}
+                          <a
+                            href={`mailto:${sponsor.contactEmail}`}
+                            className="break-all text-[#D65A50] underline"
+                          >
+                            {sponsor.contactEmail}
+                          </a>
+                        </p>
+                      )}
+
+                      {sponsor.contactPageUrl && (
+                        <p className="text-sm text-white/80">
+                          <span className="text-white/45">Public contact page:</span>{" "}
+                          <a
+                            href={sponsor.contactPageUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="break-all text-[#D65A50] underline"
+                          >
+                            {sponsor.contactPageUrl}
+                          </a>
+                        </p>
+                      )}
 
                       {sponsor.contactPosition && (
                         <p className="text-sm text-white/80">
@@ -575,6 +672,7 @@ export default function ResultsPage() {
                           {sponsor.contactDepartment}
                         </p>
                       )}
+
                       {sponsor.contactMatchType && (
                         <p className="text-sm text-white/80">
                           <span className="text-white/45">Contact type:</span>{" "}
@@ -584,6 +682,8 @@ export default function ResultsPage() {
                                 ? "font-medium text-green-400"
                                 : sponsor.contactMatchType === "Marketing / Business Development"
                                 ? "font-medium text-blue-400"
+                                : sponsor.contactMatchType === "Publicly Listed Business Contact"
+                                ? "font-medium text-amber-300"
                                 : "font-medium text-yellow-400"
                             }
                           >
@@ -593,14 +693,19 @@ export default function ResultsPage() {
                       )}
 
                       <p className="text-sm">
-                        <span className="text-white/45">Verification:</span>{" "}
-                        {sponsor.verificationStatus === "valid" ? (
+                        <span className="text-white/45">Verification status:</span>{" "}
+                        {sponsor.contactProvider === "Hunter" &&
+                        sponsor.verificationStatus === "valid" ? (
                           <span className="font-medium text-green-400">
-                            ✓ Valid email
+                            ✓ Hunter Verified
                           </span>
-                        ) : sponsor.verificationStatus === "accept_all" ? (
+                        ) : sponsor.verificationStatus === "publicly_listed" ? (
                           <span className="text-yellow-400">
-                            Accept-all domain
+                            Publicly listed (Not verified by Hunter)
+                          </span>
+                        ) : sponsor.verificationStatus === "contact_page_only" ? (
+                          <span className="text-blue-300">
+                            Official contact page (No public email published)
                           </span>
                         ) : (
                           <span className="text-yellow-400">
@@ -617,25 +722,27 @@ export default function ResultsPage() {
                             </p>
 
                             <div className="flex flex-wrap gap-3">
-                              {sponsor.contactSources.map((source, i) => (
-                                <a
-                                  key={i}
-                                  href={source}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="text-xs text-[#D65A50] underline"
-                                >
-                                  Source {i + 1}
-                                </a>
-                              ))}
+                              {sponsor.contactSources
+                                .slice(0, 3)
+                                .map((source, i) => (
+                                  <a
+                                    key={i}
+                                    href={source}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-xs text-[#D65A50] underline"
+                                  >
+                                    Source {i + 1}
+                                  </a>
+                                ))}
                             </div>
                           </div>
                         )}
                     </div>
                   ) : (
                     <p className="mt-4 text-sm leading-6 text-white/45">
-                      No verified contact email was found for this company.
-                      You can still research the company and shortlist it.
+                      No suitable contact was found by Hunter or Tavily for this
+                      company. You can still research the company and shortlist it.
                     </p>
                   )}
                 </div>
