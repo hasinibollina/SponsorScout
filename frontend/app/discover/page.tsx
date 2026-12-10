@@ -58,6 +58,16 @@ async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
   };
 
   try {
+    // Verify the employee is authenticated before running an AI discovery search.
+    const { data: preAuthData, error: preAuthError } =
+      await supabase.auth.getUser();
+
+    if (preAuthError || !preAuthData.user) {
+      throw new Error(
+        "Your session is not active. Please log in before running sponsor discovery."
+      );
+    }
+
     const response = await fetch(
       `${process.env.NEXT_PUBLIC_API_URL}/api/sponsors/discover`,
       {
@@ -79,12 +89,14 @@ async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
       throw new Error("No sponsor results were received.");
     }
 
-    // Get the currently logged-in employee.
+    // Re-check auth before writing to Supabase in case the token expired mid-search.
     const { data: authData, error: authError } =
       await supabase.auth.getUser();
 
     if (authError || !authData.user) {
-      throw new Error("Please log in before saving discovery history.");
+      throw new Error(
+        "Authentication expired while researching. Please log in and try again."
+      );
     }
 
     // Save this discovery permanently in Supabase.
@@ -117,7 +129,9 @@ async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     sessionStorage.setItem("eventDetails", serializedEventDetails);
     localStorage.setItem("eventDetails", serializedEventDetails);
 
-    window.location.href = "/results";
+    window.location.href = `/results?discoveryId=${encodeURIComponent(
+      savedDiscovery.id
+    )}`;
 
   } catch (err) {
     setError(
@@ -146,12 +160,28 @@ async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
           <span className="ml-1 text-xs text-white/60">AI</span>
         </Link>
 
-        <Link
-          href="/"
-          className="text-sm text-white/60 transition hover:text-[#D65A50]"
-        >
-          ← Back to Home
-        </Link>
+        <div className="flex flex-wrap items-center gap-5">
+          <Link
+            href="/employee/history"
+            className="text-sm text-white/70 transition hover:text-[#D65A50]"
+          >
+            Discovery History
+          </Link>
+
+          <Link
+            href="/employee/shortlists"
+            className="text-sm text-white/70 transition hover:text-[#D65A50]"
+          >
+            Saved Shortlists
+          </Link>
+
+          <Link
+            href="/dashboard"
+            className="text-sm text-white/60 transition hover:text-[#D65A50]"
+          >
+            ← Dashboard
+          </Link>
+        </div>
       </nav>
 
      <section className="relative isolate overflow-hidden px-6 py-14 md:px-16">

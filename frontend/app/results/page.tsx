@@ -55,10 +55,21 @@ type DisplaySponsor = Sponsor & {
   id: number;
 };
 
+type DiscoveryMeta = {
+  id: string;
+  eventName?: string;
+  category?: string;
+  location?: string;
+  createdAt?: string;
+};
+
 export default function ResultsPage() {
   const router = useRouter();
   const [sponsors, setSponsors] = useState<DisplaySponsor[]>([]);
+  const [discoveryId, setDiscoveryId] = useState<string | null>(null);
+  const [discoveryMeta, setDiscoveryMeta] = useState<DiscoveryMeta | null>(null);
   const [shortlist, setShortlist] = useState<number[]>([]);
+  const [shortlistingId, setShortlistingId] = useState<number | null>(null);
   const [sortBy, setSortBy] = useState("score");
   const [showShortlisted, setShowShortlisted] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -71,25 +82,138 @@ export default function ResultsPage() {
   const [actionError, setActionError] = useState("");
 
   useEffect(() => {
-    const savedSponsors =
-      sessionStorage.getItem("sponsors") || localStorage.getItem("sponsors");
+    async function loadResultsAndShortlist() {
+      setLoading(true);
+      setActionError("");
 
-    if (savedSponsors) {
-      try {
-        const parsedSponsors: Sponsor[] = JSON.parse(savedSponsors);
+      const urlDiscoveryId = new URLSearchParams(window.location.search).get(
+        "discoveryId"
+      );
+      const activeDiscoveryId =
+        urlDiscoveryId ||
+        sessionStorage.getItem("discoveryId") ||
+        localStorage.getItem("discoveryId");
 
-        setSponsors(
-          parsedSponsors.map((sponsor, index) => ({
+      if (activeDiscoveryId) {
+        setDiscoveryId(activeDiscoveryId);
+        sessionStorage.setItem("discoveryId", activeDiscoveryId);
+        localStorage.setItem("discoveryId", activeDiscoveryId);
+      }
+
+      const { data: authData, error: authError } =
+        await supabase.auth.getUser();
+
+      if (activeDiscoveryId && authData.user && !authError) {
+        const { data: searchRow, error: searchError } = await supabase
+          .from("discovery_searches")
+          .select("id, employee_id, event_details, sponsor_results, created_at")
+          .eq("id", activeDiscoveryId)
+          .single();
+
+        if (searchError || !searchRow) {
+          if (urlDiscoveryId) {
+            setActionError(
+              searchError?.message ||
+                "Could not load this discovery report. You may not have access to it."
+            );
+            setLoading(false);
+            return;
+          }
+        } else {
+          const loadedSponsors: Sponsor[] = Array.isArray(
+            searchRow.sponsor_results
+          )
+            ? searchRow.sponsor_results
+            : [];
+
+          const mappedSponsors = loadedSponsors.map((sponsor, index) => ({
             ...sponsor,
             id: index + 1,
-          }))
+          }));
+
+          setSponsors(mappedSponsors);
+
+          const eventObj = (searchRow.event_details || {}) as {
+            eventName?: string;
+            category?: string;
+            location?: string;
+          };
+          setDiscoveryMeta({
+            id: searchRow.id,
+            eventName: eventObj.eventName,
+            category: eventObj.category,
+            location: eventObj.location,
+            createdAt: searchRow.created_at,
+          });
+
+          const serializedSponsors = JSON.stringify(loadedSponsors);
+          sessionStorage.setItem("sponsors", serializedSponsors);
+          localStorage.setItem("sponsors", serializedSponsors);
+
+          if (searchRow.event_details) {
+            const serializedEvent = JSON.stringify(searchRow.event_details);
+            sessionStorage.setItem("eventDetails", serializedEvent);
+            localStorage.setItem("eventDetails", serializedEvent);
+          }
+
+          const { data: shortlistRows, error: shortlistError } = await supabase
+            .from("discovery_shortlists")
+            .select("company_name")
+            .eq("employee_id", authData.user.id)
+            .eq("discovery_id", activeDiscoveryId);
+
+          if (shortlistError) {
+            setActionError(
+              `Saved shortlist could not be loaded: ${shortlistError.message}`
+            );
+          } else {
+            const shortlistedNames = new Set(
+              (shortlistRows || []).map((row) =>
+                String(row.company_name || "").trim().toLowerCase()
+              )
+            );
+            setShortlist(
+              mappedSponsors
+                .filter((s) =>
+                  shortlistedNames.has(s.companyName.trim().toLowerCase())
+                )
+                .map((s) => s.id)
+            );
+          }
+
+          setLoading(false);
+          return;
+        }
+      } else if (urlDiscoveryId && (authError || !authData.user)) {
+        setActionError(
+          "Please log in to view saved discovery reports and manage shortlists."
         );
-      } catch {
-        console.error("Unable to load sponsor results.");
+        setLoading(false);
+        return;
       }
+
+      const savedSponsors =
+        sessionStorage.getItem("sponsors") || localStorage.getItem("sponsors");
+
+      if (savedSponsors) {
+        try {
+          const parsedSponsors: Sponsor[] = JSON.parse(savedSponsors);
+
+          setSponsors(
+            parsedSponsors.map((sponsor, index) => ({
+              ...sponsor,
+              id: index + 1,
+            }))
+          );
+        } catch {
+          console.error("Unable to load sponsor results.");
+        }
+      }
+
+      setLoading(false);
     }
 
-    setLoading(false);
+    void loadResultsAndShortlist();
   }, []);
 
   async function saveAndClaimSponsor(sponsor: DisplaySponsor) {
@@ -251,12 +375,75 @@ export default function ResultsPage() {
       !showShortlisted || shortlist.includes(sponsor.id)
   );
 
-  function toggleShortlist(id: number) {
-    setShortlist((current) =>
-      current.includes(id)
-        ? current.filter((item) => item !== id)
-        : [...current, id]
-    );
+  async function toggleShortlist(sponsor: DisplaySponsor) {
+    setActionError("");
+    setActionMessage("");
+    setShortlistingId(sponsor.id);
+
+    try {
+      const { data: authData, error: authError } =
+        await supabase.auth.getUser();
+
+      if (authError || !authData.user) {
+        throw new Error(
+          "Your session has expired. Please log in again to save shortlists."
+        );
+      }
+
+      if (!discoveryId) {
+        throw new Error(
+          "No discovery record ID found for this report. Run a new discovery search or open one from Discovery History."
+        );
+      }
+
+      const userId = authData.user.id;
+      const companyName = sponsor.companyName.trim();
+      const isCurrentlyShortlisted = shortlist.includes(sponsor.id);
+
+      if (isCurrentlyShortlisted) {
+        const { error: deleteError } = await supabase
+          .from("discovery_shortlists")
+          .delete()
+          .eq("employee_id", userId)
+          .eq("discovery_id", discoveryId)
+          .ilike("company_name", companyName);
+
+        if (deleteError) {
+          throw new Error(deleteError.message);
+        }
+
+        setShortlist((current) =>
+          current.filter((item) => item !== sponsor.id)
+        );
+        setActionMessage(`${companyName} removed from your saved shortlist.`);
+      } else {
+        const { error: insertError } = await supabase
+          .from("discovery_shortlists")
+          .insert({
+            employee_id: userId,
+            discovery_id: discoveryId,
+            company_name: companyName,
+            sponsor_data: sponsor,
+          });
+
+        if (insertError && insertError.code !== "23505") {
+          throw new Error(insertError.message);
+        }
+
+        setShortlist((current) =>
+          current.includes(sponsor.id) ? current : [...current, sponsor.id]
+        );
+        setActionMessage(`${companyName} saved to your shortlist.`);
+      }
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : "Failed to update saved shortlist."
+      );
+    } finally {
+      setShortlistingId(null);
+    }
   }
 
   function formatVerificationLabel(sponsor: Sponsor) {
@@ -389,7 +576,21 @@ export default function ResultsPage() {
           <span className="ml-1 text-xs text-white/60">AI</span>
         </Link>
 
-        <div className="flex items-center gap-5">
+        <div className="flex flex-wrap items-center gap-5">
+          <Link
+            href="/employee/history"
+            className="text-sm text-white/70 transition hover:text-[#D65A50]"
+          >
+            Discovery History
+          </Link>
+
+          <Link
+            href="/employee/shortlists"
+            className="text-sm text-white/70 transition hover:text-[#D65A50]"
+          >
+            Saved Shortlists
+          </Link>
+
           <Link
             href="/employee/sponsors"
             className="text-sm text-white/70 transition hover:text-[#D65A50]"
@@ -418,6 +619,26 @@ export default function ResultsPage() {
               <h1 className="text-4xl font-bold md:text-5xl">
                 Potential <span className="text-[#B7352D]">Sponsors.</span>
               </h1>
+
+              {discoveryMeta && (
+                <p className="mt-3 text-sm text-[#D65A50]">
+                  Saved Report
+                  {discoveryMeta.eventName
+                    ? ` · ${discoveryMeta.eventName}`
+                    : ""}
+                  {discoveryMeta.category
+                    ? ` · ${discoveryMeta.category}`
+                    : ""}
+                  {discoveryMeta.location
+                    ? ` · ${discoveryMeta.location}`
+                    : ""}
+                  {discoveryMeta.createdAt
+                    ? ` · Searched ${new Date(
+                        discoveryMeta.createdAt
+                      ).toLocaleString()}`
+                    : ""}
+                </p>
+              )}
 
               <p className="mt-4 max-w-2xl leading-7 text-white/55">
                 Explore your potential sponsorship matches, understand why
@@ -994,14 +1215,17 @@ export default function ResultsPage() {
                   </div>
 
                   <button
-                    onClick={() => toggleShortlist(sponsor.id)}
-                    className={`rounded-md px-4 py-2.5 text-sm font-semibold transition ${
+                    onClick={() => toggleShortlist(sponsor)}
+                    disabled={shortlistingId === sponsor.id}
+                    className={`rounded-md px-4 py-2.5 text-sm font-semibold transition disabled:opacity-60 ${
                       shortlist.includes(sponsor.id)
                         ? "bg-[#B7352D] text-white"
                         : "border border-[#B7352D]/50 text-white hover:bg-[#B7352D]/15"
                     }`}
                   >
-                    {shortlist.includes(sponsor.id)
+                    {shortlistingId === sponsor.id
+                      ? "Saving..."
+                      : shortlist.includes(sponsor.id)
                       ? "✓ Shortlisted"
                       : "+ Add to Shortlist"}
                   </button>
