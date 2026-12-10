@@ -5,6 +5,7 @@ require("dotenv").config();
 const { searchSponsors } = require("./services/tavilyservice");
 const { analyzeWithGemini } = require("./services/geminiservice");
 const { discoverSponsors } = require("./agent/sponsorgraph");
+const { searchSponsorContact } = require("./services/hunterservice");
 
 
 const app = express();
@@ -13,10 +14,6 @@ console.log(
   "Tavily API key loaded:",
   Boolean(process.env.TAVILY_API_KEY)
 );
-
-// Middleware
-app.use(cors());
-app.use(express.json());
 
 // Middleware
 app.use(cors());
@@ -159,20 +156,77 @@ app.post("/api/test-agent", async (req, res) => {
   }
 });
 
+// Look up verified sponsor contact details via Hunter
+app.post("/api/contacts/lookup", async (req, res) => {
+  try {
+    const { companyName, website } = req.body || {};
+
+    if (
+      !companyName ||
+      typeof companyName !== "string" ||
+      companyName.trim().length < 2
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Company name is required for contact lookup."
+      });
+    }
+
+    const contact = await searchSponsorContact(
+      companyName.trim(),
+      website || null
+    );
+
+    if (!contact) {
+      return res.json({
+        success: true,
+        contact: null,
+        message: "No contact found for this company."
+      });
+    }
+
+    const { resolvedWebsite, ...contactFields } = contact;
+
+    return res.json({
+      success: true,
+      contact: {
+        ...contactFields,
+        website: website || resolvedWebsite || null
+      }
+    });
+  } catch (error) {
+    console.error("Contact lookup failed:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to look up contact details.",
+      error: error.message
+    });
+  }
+});
+
 // Generate a personalized sponsorship email using Tavily + Gemini
 app.post("/api/outreach/generate", async (req, res) => {
   try {
     const {
       companyName,
+      companyCategory,
+      companyWebsite,
       category,
       contactName,
+      contactPosition,
+      contactEmail,
       eventName,
       eventDescription,
+      description,
+      eventCategory,
       eventLocation,
+      location,
       audienceType,
       audienceSize,
-      sponsorshipNeeds
-    } = req.body;
+      sponsorshipNeeds,
+      budget
+    } = req.body || {};
 
     if (!companyName) {
       return res.status(400).json({
@@ -180,6 +234,42 @@ app.post("/api/outreach/generate", async (req, res) => {
         message: "Company name is required."
       });
     }
+
+    let resolvedContactName = contactName || "";
+    let resolvedContactPosition = contactPosition || "";
+    let resolvedContactEmail = contactEmail || "";
+    let resolvedWebsite = companyWebsite || "";
+    let hunterContact = null;
+
+    if (!resolvedContactEmail || !resolvedContactName) {
+      try {
+        const lookedUp = await searchSponsorContact(
+          companyName,
+          resolvedWebsite || null
+        );
+        if (lookedUp) {
+          hunterContact = lookedUp;
+          resolvedContactName = resolvedContactName || lookedUp.contactName || "";
+          resolvedContactPosition =
+            resolvedContactPosition || lookedUp.contactPosition || "";
+          resolvedContactEmail =
+            resolvedContactEmail || lookedUp.contactEmail || "";
+          resolvedWebsite = resolvedWebsite || lookedUp.resolvedWebsite || "";
+        }
+      } catch (lookupError) {
+        console.warn(
+          `Pre-generation Hunter lookup skipped for ${companyName}:`,
+          lookupError.message
+        );
+      }
+    }
+
+    const resolvedCompanyCategory =
+      companyCategory || (!eventCategory ? category : null) || "Not specified";
+    const resolvedEventDescription =
+      eventDescription || description || "Not provided";
+    const resolvedEventCategory = eventCategory || "Not specified";
+    const resolvedEventLocation = eventLocation || location || "Not provided";
 
     console.log("Researching sponsor:", companyName);
 
@@ -212,13 +302,15 @@ Write a professional, personalized sponsorship email using the research below.
 
 COMPANY DETAILS:
 Company: ${companyName}
-Industry: ${category || "Not specified"}
-Contact person: ${contactName || "Sponsorship Team"}
+Industry: ${resolvedCompanyCategory}
+Website: ${resolvedWebsite || "Not specified"}
+Contact person: ${resolvedContactName || "Sponsorship Team"}${resolvedContactPosition ? ` (${resolvedContactPosition})` : ""}
 
 EVENT DETAILS:
 Event name: ${eventName || "Not provided"}
-Description: ${eventDescription || "Not provided"}
-Location: ${eventLocation || "Not provided"}
+Event category: ${resolvedEventCategory}
+Description: ${resolvedEventDescription}
+Location: ${resolvedEventLocation}
 Audience: ${audienceType || "Not provided"}
 Audience size: ${audienceSize || "Not provided"}
 Sponsorship needs: ${
@@ -226,19 +318,21 @@ Sponsorship needs: ${
         ? sponsorshipNeeds.join(", ")
         : sponsorshipNeeds || "Not provided"
     }
+Estimated budget: ${budget || "Not specified"}
 
 TAVILY RESEARCH:
 ${researchText}
 
 INSTRUCTIONS:
-1. Personalize the email using relevant company information.
-2. Explain why the company could be a suitable sponsor.
-3. Clearly communicate the event's sponsorship opportunity.
-4. Keep the tone professional, natural and persuasive.
-5. Do not invent facts, statistics, partnerships or company initiatives.
-6. If event details are missing, do not make them up. Use general wording.
-7. Do not include fake contact details.
-8. Return only the email body, without a subject line or explanations.
+1. Address the email to the contact person if provided.
+2. Personalize the email using relevant company information.
+3. Explain why the company could be a suitable sponsor.
+4. Clearly communicate the event's sponsorship opportunity.
+5. Keep the tone professional, natural and persuasive.
+6. Do not invent facts, statistics, partnerships or company initiatives.
+7. If event details are missing, do not make them up. Use general wording.
+8. Do not include fake contact details.
+9. Return only the email body, without a subject line or explanations.
 `;
 
     const generatedEmail = await analyzeWithGemini(prompt);
@@ -246,6 +340,14 @@ INSTRUCTIONS:
     res.json({
       success: true,
       message: generatedEmail.trim(),
+      contact: hunterContact
+        ? {
+            contactName: resolvedContactName || null,
+            contactEmail: resolvedContactEmail || null,
+            contactPosition: resolvedContactPosition || null,
+            website: resolvedWebsite || null
+          }
+        : null,
       research: research.map((item) => ({
         title: item.title,
         url: item.url
