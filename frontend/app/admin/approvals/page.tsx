@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import NotificationsBell from "../../../components/NotificationsBell";
 import { supabase } from "../../../lib/supabase";
 
 type Approval = {
@@ -278,17 +279,32 @@ export default function AdminApprovalsPage() {
 
   return (
     <main className="min-h-screen bg-[#111] text-white">
-      <header className="border-b border-white/10 px-8 py-5 flex items-center justify-between">
+      <header className="border-b border-white/10 px-8 py-5 flex flex-wrap items-center justify-between gap-4">
         <Link href="/dashboard" className="text-2xl font-bold">
           Sponsor<span className="text-[#B7352D]">Scout</span>
         </Link>
 
-        <button
-          onClick={logout}
-          className="rounded-lg border border-white/20 px-4 py-2 text-sm hover:bg-white/10"
-        >
-          Log out
-        </button>
+        <div className="flex flex-wrap items-center gap-4 text-sm">
+          <Link
+            href="/admin/analytics"
+            className="text-white/75 hover:text-[#E15A50]"
+          >
+            Admin Analytics
+          </Link>
+          <Link
+            href="/pipeline"
+            className="text-white/75 hover:text-[#E15A50]"
+          >
+            Sponsor Pipeline
+          </Link>
+          <NotificationsBell />
+          <button
+            onClick={logout}
+            className="rounded-lg border border-white/20 px-4 py-2 text-sm hover:bg-white/10"
+          >
+            Log out
+          </button>
+        </div>
       </header>
 
       <section className="mx-auto max-w-5xl px-6 py-12">

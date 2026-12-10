@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import NotificationsBell from "../../../components/NotificationsBell";
 import { supabase } from "../../../lib/supabase";
 
 type Sponsor = {
@@ -836,6 +837,8 @@ export default function EmployeeSubmitPage() {
             >
               Dashboard
             </Link>
+
+            <NotificationsBell />
 
             <button
               onClick={logout}

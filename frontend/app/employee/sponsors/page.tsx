@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import NotificationsBell from "../../../components/NotificationsBell";
 import { supabase } from "../../../lib/supabase";
 
 type EvidenceItem = {
@@ -651,34 +652,45 @@ export default function EmployeeSponsorsPage() {
   return (
     <main className="min-h-screen bg-[#111] px-5 py-10 text-white md:px-12">
       <div className="mx-auto max-w-5xl">
-        <header className="mb-10">
-          <p className="text-xs font-semibold tracking-widest text-[#D65A50]">
-            EMPLOYEE WORKSPACE
-          </p>
+        <header className="mb-10 flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <p className="text-xs font-semibold tracking-widest text-[#D65A50]">
+              EMPLOYEE WORKSPACE
+            </p>
 
-          <h1 className="mt-2 text-3xl font-bold">
-            Sponsor Discovery
-          </h1>
+            <h1 className="mt-2 text-3xl font-bold">
+              Sponsor Discovery
+            </h1>
 
-          <p className="mt-2 text-sm text-white/50">
-            Find companies and request ownership. Admin approval is required.
-          </p>
+            <p className="mt-2 text-sm text-white/50">
+              Find companies and request ownership. Admin approval is required.
+            </p>
 
-          <div className="mt-4 flex flex-wrap gap-5">
-            <button
-              onClick={() => router.push("/dashboard")}
-              className="text-sm text-[#D65A50] hover:underline"
-            >
-              ← Back to Dashboard
-            </button>
+            <div className="mt-4 flex flex-wrap gap-5">
+              <button
+                onClick={() => router.push("/dashboard")}
+                className="text-sm text-[#D65A50] hover:underline"
+              >
+                ← Back to Dashboard
+              </button>
 
-            <button
-              onClick={() => router.push("/employee/submit")}
-              className="text-sm text-white/80 hover:text-[#D65A50] hover:underline"
-            >
-              Go to Outreach & Email Generator →
-            </button>
+              <button
+                onClick={() => router.push("/pipeline")}
+                className="text-sm text-white/80 hover:text-[#D65A50] hover:underline"
+              >
+                Sponsor Pipeline →
+              </button>
+
+              <button
+                onClick={() => router.push("/employee/submit")}
+                className="text-sm text-white/80 hover:text-[#D65A50] hover:underline"
+              >
+                Go to Outreach & Email Generator →
+              </button>
+            </div>
           </div>
+
+          <NotificationsBell />
         </header>
 
         {error && (

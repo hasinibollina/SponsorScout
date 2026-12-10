@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import NotificationsBell from "../../components/NotificationsBell";
 import { supabase } from "../../lib/supabase";
 
 type Profile = {
@@ -83,12 +84,15 @@ export default function DashboardPage() {
         <h1 className="text-2xl font-bold">
           Sponsor<span className="text-[#B7352D]">Scout</span>
         </h1>
-        <button
-          onClick={handleLogout}
-          className="rounded-lg border border-white/20 px-4 py-2 text-sm hover:bg-white/10"
-        >
-          Log out
-        </button>
+        <div className="flex items-center gap-3">
+          <NotificationsBell />
+          <button
+            onClick={handleLogout}
+            className="rounded-lg border border-white/20 px-4 py-2 text-sm hover:bg-white/10"
+          >
+            Log out
+          </button>
+        </div>
       </header>
 
       <section className="mx-auto max-w-6xl px-6 py-12">
@@ -123,12 +127,26 @@ export default function DashboardPage() {
             </Link>
 
             {profile?.role === "admin" ? (
-              <Link
-                href="/admin/approvals"
-                className="rounded-lg border border-white/20 px-5 py-2.5 text-sm font-semibold text-white hover:border-[#B7352D]"
-              >
-                Pending Approvals
-              </Link>
+              <>
+                <Link
+                  href="/admin/analytics"
+                  className="rounded-lg border border-white/20 px-5 py-2.5 text-sm font-semibold text-white hover:border-[#B7352D]"
+                >
+                  Admin Analytics
+                </Link>
+                <Link
+                  href="/pipeline"
+                  className="rounded-lg border border-white/20 px-5 py-2.5 text-sm font-semibold text-white hover:border-[#B7352D]"
+                >
+                  Sponsor Pipeline
+                </Link>
+                <Link
+                  href="/admin/approvals"
+                  className="rounded-lg border border-white/20 px-5 py-2.5 text-sm font-semibold text-white hover:border-[#B7352D]"
+                >
+                  Pending Approvals
+                </Link>
+              </>
             ) : (
               <>
                 <Link
@@ -138,6 +156,12 @@ export default function DashboardPage() {
                   My Sponsors &amp; Claims
                 </Link>
                 <Link
+                  href="/pipeline"
+                  className="rounded-lg border border-white/20 px-5 py-2.5 text-sm font-semibold text-white hover:border-[#B7352D]"
+                >
+                  Sponsor Pipeline
+                </Link>
+                <Link
                   href="/employee/submit"
                   className="rounded-lg border border-white/20 px-5 py-2.5 text-sm font-semibold text-white hover:border-[#B7352D]"
                 >
@@ -145,6 +169,13 @@ export default function DashboardPage() {
                 </Link>
               </>
             )}
+
+            <Link
+              href="/notifications"
+              className="rounded-lg border border-white/20 px-5 py-2.5 text-sm font-semibold text-white hover:border-[#B7352D]"
+            >
+              Notifications Centre
+            </Link>
           </div>
         </div>
       </section>
