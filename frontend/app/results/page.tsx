@@ -2,7 +2,10 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { supabase } from "../../lib/supabase";
+
 type Sponsor = {
   companyName: string;
   industry: string;
@@ -11,6 +14,18 @@ type Sponsor = {
   relevanceScore: number;
   evidence: string;
   sources: string[];
+  website?: string;
+
+  // Hunter contact information
+  contactName?: string | null;
+  contactEmail?: string | null;
+  contactPosition?: string | null;
+  contactDepartment?: string | null;
+  contactMatchType?: string | null;
+  verificationStatus?: string | null;
+  contactSources?: string[];
+  contactProvider?: string | null;
+
   rank?: number;
 };
 
@@ -18,44 +33,131 @@ type DisplaySponsor = Sponsor & {
   id: number;
 };
 
-
 export default function ResultsPage() {
- const [sponsors, setSponsors] = useState<DisplaySponsor[]>([]);
-const [shortlist, setShortlist] = useState<number[]>([]);
-const [sortBy, setSortBy] = useState("score");
-const [showShortlisted, setShowShortlisted] = useState(false);
-const [loading, setLoading] = useState(true);
+  const router = useRouter();
+  const [sponsors, setSponsors] = useState<DisplaySponsor[]>([]);
+  const [shortlist, setShortlist] = useState<number[]>([]);
+  const [sortBy, setSortBy] = useState("score");
+  const [showShortlisted, setShowShortlisted] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [claimingId, setClaimingId] = useState<number | null>(null);
+  const [claimedIds, setClaimedIds] = useState<number[]>([]);
+  const [actionMessage, setActionMessage] = useState("");
+  const [actionError, setActionError] = useState("");
 
-useEffect(() => {
-  const savedSponsors = sessionStorage.getItem("sponsors");
+  useEffect(() => {
+    const savedSponsors =
+      sessionStorage.getItem("sponsors") || localStorage.getItem("sponsors");
 
-  if (savedSponsors) {
+    if (savedSponsors) {
+      try {
+        const parsedSponsors: Sponsor[] = JSON.parse(savedSponsors);
+
+        setSponsors(
+          parsedSponsors.map((sponsor, index) => ({
+            ...sponsor,
+            id: index + 1,
+          }))
+        );
+      } catch {
+        console.error("Unable to load sponsor results.");
+      }
+    }
+
+    setLoading(false);
+  }, []);
+
+  async function saveAndClaimSponsor(sponsor: DisplaySponsor) {
+    setActionMessage("");
+    setActionError("");
+    setClaimingId(sponsor.id);
+
     try {
-      const parsedSponsors: Sponsor[] = JSON.parse(savedSponsors);
+      const { data: authData, error: authError } =
+        await supabase.auth.getUser();
 
-      setSponsors(
-        parsedSponsors.map((sponsor, index) => ({
-          ...sponsor,
-          id: index + 1,
-        }))
+      if (authError || !authData.user) {
+        localStorage.setItem("sponsors", JSON.stringify(sponsors));
+        router.push("/login");
+        return;
+      }
+
+      const userId = authData.user.id;
+      const companyName = sponsor.companyName.trim();
+
+      const { data: existingList } = await supabase
+        .from("sponsors")
+        .select("id, assigned_employee_id")
+        .ilike("company_name", companyName)
+        .limit(1);
+
+      let sponsorId = existingList?.[0]?.id;
+
+      if (!sponsorId) {
+        const { data: inserted, error: insertError } = await supabase
+          .from("sponsors")
+          .insert({
+            company_name: companyName,
+            category: sponsor.industry || null,
+            website: sponsor.website || null,
+            contact_name: sponsor.contactName || null,
+            contact_email: sponsor.contactEmail || null,
+            status: "not_contacted",
+            assigned_employee_id: null,
+          })
+          .select("id")
+          .single();
+
+        if (insertError) {
+          throw new Error(insertError.message);
+        }
+
+        sponsorId = inserted.id;
+      }
+
+      const { error: claimError } = await supabase
+        .from("approval_requests")
+        .insert({
+          sponsor_id: sponsorId,
+          requested_by: userId,
+          action_type: "sponsor_claim",
+          subject: `Ownership request: ${companyName}`,
+          message: `I would like to claim ${companyName} as my sponsor.`,
+          recipient_email: sponsor.contactEmail || "",
+          status: "pending",
+        });
+
+      if (claimError && claimError.code !== "23505") {
+        throw new Error(claimError.message);
+      }
+
+      setClaimedIds((prev) =>
+        prev.includes(sponsor.id) ? prev : [...prev, sponsor.id]
       );
-    } catch {
-      console.error("Unable to load sponsor results.");
+      setActionMessage(
+        `${companyName} saved with its prefilled contact details and sent for Admin ownership approval.`
+      );
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : "Could not save sponsor to workspace."
+      );
+    } finally {
+      setClaimingId(null);
     }
   }
 
-  setLoading(false);
-}, []);
+  const sortedSponsors = [...sponsors].sort((a, b) =>
+    sortBy === "name"
+      ? a.companyName.localeCompare(b.companyName)
+      : b.relevanceScore - a.relevanceScore
+  );
 
-const sortedSponsors = [...sponsors].sort((a, b) =>
-  sortBy === "name"
-    ? a.companyName.localeCompare(b.companyName)
-    : b.relevanceScore - a.relevanceScore
-);
-const displayedSponsors = sortedSponsors.filter(
-  (sponsor) =>
-    !showShortlisted || shortlist.includes(sponsor.id)
-);
+  const displayedSponsors = sortedSponsors.filter(
+    (sponsor) =>
+      !showShortlisted || shortlist.includes(sponsor.id)
+  );
 
   function toggleShortlist(id: number) {
     setShortlist((current) =>
@@ -73,29 +175,55 @@ const displayedSponsors = sortedSponsors.filter(
       "Potential Support",
       "Reason",
       "Website",
+      "Contact Name",
+      "Contact Email",
+      "Contact Position",
+      "Contact Type",
+      "Email Verification",
     ];
 
     const rows = sortedSponsors.map((sponsor) => [
       sponsor.companyName,
       sponsor.industry,
       sponsor.relevanceScore,
-      sponsor.potentialSupport.join(" · "),
+      (sponsor.potentialSupport || []).join(" · "),
       sponsor.reason,
-      sponsor.sources,
+      sponsor.website || "",
+      sponsor.contactName || "",
+      sponsor.contactEmail || "",
+      sponsor.contactPosition || "",
+      sponsor.contactMatchType || "",
+      sponsor.verificationStatus || "Not found",
     ]);
+
     const csv = [header, ...rows]
       .map((row) =>
-        row.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(",")
+        row
+          .map((value) => `"${String(value ?? "").replace(/"/g, '""')}"`)
+          .join(",")
       )
       .join("\n");
 
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const blob = new Blob([csv], {
+      type: "text/csv;charset=utf-8;",
+    });
+
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
+
     link.href = url;
     link.download = "sponsorscout-results.csv";
     link.click();
+
     URL.revokeObjectURL(url);
+  }
+
+  if (loading) {
+    return (
+      <main className="min-h-screen bg-[#111111] p-10 text-center text-white">
+        Loading sponsor results...
+      </main>
+    );
   }
 
   return (
@@ -110,12 +238,21 @@ const displayedSponsors = sortedSponsors.filter(
           <span className="ml-1 text-xs text-white/60">AI</span>
         </Link>
 
-        <Link
-          href="/discover"
-          className="text-sm text-white/60 transition hover:text-[#D65A50]"
-        >
-          ← New Search
-        </Link>
+        <div className="flex items-center gap-5">
+          <Link
+            href="/employee/sponsors"
+            className="text-sm text-white/70 transition hover:text-[#D65A50]"
+          >
+            Employee Workspace
+          </Link>
+
+          <Link
+            href="/discover"
+            className="text-sm text-white/60 transition hover:text-[#D65A50]"
+          >
+            ← New Search
+          </Link>
+        </div>
       </nav>
 
       <section className="relative px-6 py-14 md:px-16">
@@ -130,34 +267,58 @@ const displayedSponsors = sortedSponsors.filter(
               <h1 className="text-4xl font-bold md:text-5xl">
                 Potential <span className="text-[#B7352D]">Sponsors.</span>
               </h1>
+
               <p className="mt-4 max-w-2xl leading-7 text-white/55">
                 Explore your potential sponsorship matches, understand why
-                they fit and save promising companies to your shortlist.
+                they fit, find relevant company contacts and save promising
+                companies to your shortlist.
               </p>
             </div>
 
             <button
               onClick={exportCSV}
-              className="rounded-md border border-[#B7352D]/60 px-5 py-3 text-sm font-semibold transition hover:bg-[#B7352D]/15"
+              disabled={sponsors.length === 0}
+              className="rounded-md border border-[#B7352D]/60 px-5 py-3 text-sm font-semibold transition hover:bg-[#B7352D]/15 disabled:opacity-40"
             >
               ↓ Export CSV
             </button>
           </div>
 
-          {/* Demo notice */}
+          {/* Research notice */}
           <div className="mt-9 rounded-md border border-[#B7352D]/40 bg-[#B7352D]/10 px-5 py-4">
-            <p className="text-sm text-[#E58A82]">
-              <strong>Demo data:</strong> These are illustrative potential
-              matches, not verified sponsorship offers or confirmed company
-              interest. Live AI research will be connected later.
+            <p className="text-sm leading-6 text-[#E58A82]">
+              <strong>Research notice:</strong> These are potential
+              sponsorship matches, not confirmed sponsorship offers or
+              company interest. Contact emails are displayed as verified
+              only when Hunter returns a valid verification status.
             </p>
           </div>
+
+          {actionMessage && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-green-500/30 bg-green-500/10 px-5 py-4 text-sm text-green-300">
+              <span>{actionMessage}</span>
+              <Link
+                href="/employee/sponsors"
+                className="font-semibold underline hover:text-white"
+              >
+                Open Employee Workspace →
+              </Link>
+            </div>
+          )}
+
+          {actionError && (
+            <div className="mt-4 rounded-md border border-red-500/30 bg-red-500/10 px-5 py-4 text-sm text-red-300">
+              {actionError}
+            </div>
+          )}
 
           {/* Summary */}
           <div className="mt-8 grid gap-4 sm:grid-cols-3">
             <div className="rounded-lg border border-white/10 bg-[#181818] p-6">
               <p className="text-sm text-white/45">Potential Companies</p>
-              <p className="mt-3 text-3xl font-bold">10</p>
+              <p className="mt-3 text-3xl font-bold">
+                {sponsors.length}
+              </p>
             </div>
 
             <div className="rounded-lg border border-white/10 bg-[#181818] p-6">
@@ -169,24 +330,35 @@ const displayedSponsors = sortedSponsors.filter(
 
             <div className="rounded-lg border border-white/10 bg-[#181818] p-6">
               <p className="text-sm text-white/45">Highest Match Score</p>
-              <p className="mt-3 text-3xl font-bold">96/100</p>
+              <p className="mt-3 text-3xl font-bold">
+                {sponsors.length > 0
+                  ? Math.max(...sponsors.map((s) => s.relevanceScore))
+                  : 0}
+                /100
+              </p>
             </div>
           </div>
 
           {/* Sorting */}
           <div className="mt-12 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-            <h2 className="text-2xl font-semibold">Top 10 Matches</h2>
+            <h2 className="text-2xl font-semibold">
+              Top {sponsors.length} Matches
+            </h2>
 
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <label htmlFor="sort" className="text-sm text-white/50">
                 Sort by
               </label>
+
               <button
-  onClick={() => setShowShortlisted(!showShortlisted)}
-  className="rounded-lg border border-[#B7352D] px-4 py-2 text-sm text-white hover:bg-[#B7352D]"
->
-  {showShortlisted ? "View All Sponsors" : `View Shortlisted (${shortlist.length})`}
-</button>
+                onClick={() => setShowShortlisted(!showShortlisted)}
+                className="rounded-lg border border-[#B7352D] px-4 py-2 text-sm text-white hover:bg-[#B7352D]"
+              >
+                {showShortlisted
+                  ? "View All Sponsors"
+                  : `View Shortlisted (${shortlist.length})`}
+              </button>
+
               <select
                 id="sort"
                 value={sortBy}
@@ -201,11 +373,22 @@ const displayedSponsors = sortedSponsors.filter(
 
           {/* Sponsor cards */}
           <div className="mt-6 space-y-4">
-            {displayedSponsors.map((sponsor,index) => (
+            {displayedSponsors.length === 0 && (
+              <div className="rounded-lg border border-white/10 bg-[#181818] p-8 text-center">
+                <p className="text-white/60">
+                  {showShortlisted
+                    ? "You haven't shortlisted any sponsors yet."
+                    : "No sponsor results found. Start a new discovery search."}
+                </p>
+              </div>
+            )}
+
+            {displayedSponsors.map((sponsor, index) => (
               <article
                 key={sponsor.id}
                 className="rounded-lg border border-white/10 bg-[#181818] p-6 transition hover:border-[#B7352D]/60 md:p-7"
               >
+                {/* Company heading */}
                 <div className="flex flex-col justify-between gap-5 md:flex-row">
                   <div className="flex gap-4">
                     <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-md border border-[#B7352D]/40 bg-[#B7352D]/10 text-lg font-bold text-[#D65A50]">
@@ -216,9 +399,25 @@ const displayedSponsors = sortedSponsors.filter(
                       <h3 className="text-xl font-semibold">
                         {sponsor.companyName}
                       </h3>
+
                       <p className="mt-1 text-sm text-white/45">
                         {sponsor.industry}
                       </p>
+
+                      {sponsor.website && (
+                        <a
+                          href={
+                            sponsor.website.startsWith("http")
+                              ? sponsor.website
+                              : `https://${sponsor.website}`
+                          }
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="mt-2 inline-block text-sm text-[#D65A50] underline"
+                        >
+                          Company Website
+                        </a>
+                      )}
                     </div>
                   </div>
 
@@ -227,40 +426,155 @@ const displayedSponsors = sortedSponsors.filter(
                       {sponsor.relevanceScore}
                       <span className="text-sm text-white/40">/100</span>
                     </p>
+
                     <p className="mt-1 text-xs text-white/40">
                       Illustrative match score
                     </p>
                   </div>
                 </div>
 
+                {/* Match information */}
                 <div className="mt-6 border-t border-white/10 pt-5">
                   <p className="text-xs font-semibold tracking-wider text-white">
                     WHY THIS COMPANY MAY FIT
                   </p>
+
                   <p className="mt-2 text-sm leading-6 text-white/65">
                     {sponsor.reason}
                   </p>
 
                   <p className="mt-4 text-sm text-white/50">
                     <span className="text-white/75">Potential support:</span>{" "}
-                    {sponsor.potentialSupport.join(" · ")}
+                    {(sponsor.potentialSupport || []).join(" · ") || "Not specified"}
                   </p>
                 </div>
 
+                {/* Hunter contact information */}
+                <div className="mt-6 rounded-lg border border-white/10 bg-[#111111] p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <p className="text-xs font-semibold tracking-wider text-white">
+                      CONTACT INFORMATION
+                    </p>
+
+                    {sponsor.contactProvider && (
+                      <span className="rounded-full border border-white/15 px-3 py-1 text-xs text-white/60">
+                        {sponsor.contactProvider}
+                      </span>
+                    )}
+                  </div>
+
+                  {sponsor.contactEmail ? (
+                    <div className="mt-4 space-y-3">
+                      {sponsor.contactName && (
+                        <p className="text-sm text-white/80">
+                          <span className="text-white/45">Name:</span>{" "}
+                          {sponsor.contactName}
+                        </p>
+                      )}
+
+                      <p className="text-sm text-white/80">
+                        <span className="text-white/45">Email:</span>{" "}
+                        <a
+                          href={`mailto:${sponsor.contactEmail}`}
+                          className="break-all text-[#D65A50] underline"
+                        >
+                          {sponsor.contactEmail}
+                        </a>
+                      </p>
+
+                      {sponsor.contactPosition && (
+                        <p className="text-sm text-white/80">
+                          <span className="text-white/45">Position:</span>{" "}
+                          {sponsor.contactPosition}
+                        </p>
+                      )}
+
+                      {sponsor.contactDepartment && (
+                        <p className="text-sm text-white/80">
+                          <span className="text-white/45">Department:</span>{" "}
+                          {sponsor.contactDepartment}
+                        </p>
+                      )}
+                      {sponsor.contactMatchType && (
+                        <p className="text-sm text-white/80">
+                          <span className="text-white/45">Contact type:</span>{" "}
+                          <span
+                            className={
+                              sponsor.contactMatchType === "Sponsorship / Partnerships"
+                                ? "font-medium text-green-400"
+                                : sponsor.contactMatchType === "Marketing / Business Development"
+                                ? "font-medium text-blue-400"
+                                : "font-medium text-yellow-400"
+                            }
+                          >
+                            {sponsor.contactMatchType}
+                          </span>
+                        </p>
+                      )}
+
+                      <p className="text-sm">
+                        <span className="text-white/45">Verification:</span>{" "}
+                        {sponsor.verificationStatus === "valid" ? (
+                          <span className="font-medium text-green-400">
+                            ✓ Valid email
+                          </span>
+                        ) : sponsor.verificationStatus === "accept_all" ? (
+                          <span className="text-yellow-400">
+                            Accept-all domain
+                          </span>
+                        ) : (
+                          <span className="text-yellow-400">
+                            Unverified
+                          </span>
+                        )}
+                      </p>
+
+                      {sponsor.contactSources &&
+                        sponsor.contactSources.length > 0 && (
+                          <div className="pt-2">
+                            <p className="mb-2 text-xs text-white/45">
+                              Contact sources
+                            </p>
+
+                            <div className="flex flex-wrap gap-3">
+                              {sponsor.contactSources.map((source, i) => (
+                                <a
+                                  key={i}
+                                  href={source}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-xs text-[#D65A50] underline"
+                                >
+                                  Source {i + 1}
+                                </a>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                    </div>
+                  ) : (
+                    <p className="mt-4 text-sm leading-6 text-white/45">
+                      No verified contact email was found for this company.
+                      You can still research the company and shortlist it.
+                    </p>
+                  )}
+                </div>
+
+                {/* Research sources */}
                 <div className="mt-6 flex flex-wrap items-center gap-3">
-                 <div className="flex flex-wrap gap-3">
-  {sponsor.sources.map((source, index) => (
-    <a
-      key={index}
-      href={source}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="text-sm text-[#D65A50] underline"
-    >
-      Research Source {index + 1}
-    </a>
-  ))}
-</div>
+                  <div className="flex flex-wrap gap-3">
+                    {(sponsor.sources || []).map((source, sourceIndex) => (
+                      <a
+                        key={sourceIndex}
+                        href={source}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-sm text-[#D65A50] underline"
+                      >
+                        Research Source {sourceIndex + 1}
+                      </a>
+                    ))}
+                  </div>
 
                   <button
                     onClick={() => toggleShortlist(sponsor.id)}
@@ -274,6 +588,21 @@ const displayedSponsors = sortedSponsors.filter(
                       ? "✓ Shortlisted"
                       : "+ Add to Shortlist"}
                   </button>
+
+                  <button
+                    onClick={() => saveAndClaimSponsor(sponsor)}
+                    disabled={
+                      claimingId === sponsor.id ||
+                      claimedIds.includes(sponsor.id)
+                    }
+                    className="rounded-md bg-[#B7352D] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#8F2926] disabled:opacity-60"
+                  >
+                    {claimedIds.includes(sponsor.id)
+                      ? "✓ Ownership Requested"
+                      : claimingId === sponsor.id
+                      ? "Saving..."
+                      : "Save & Request Ownership"}
+                  </button>
                 </div>
               </article>
             ))}
@@ -281,7 +610,10 @@ const displayedSponsors = sortedSponsors.filter(
 
           {/* Bottom actions */}
           <div className="mt-12 rounded-lg border border-[#B7352D]/40 bg-[#8F2926]/10 p-8 text-center">
-            <h2 className="text-2xl font-bold">Want to find more matches?</h2>
+            <h2 className="text-2xl font-bold">
+              Want to find more matches?
+            </h2>
+
             <p className="mt-3 text-sm text-white/55">
               Start another discovery search with different event requirements.
             </p>

@@ -18,10 +18,18 @@ type Approval = {
   created_at: string;
 };
 
+type SponsorInfo = {
+  company_name: string;
+  contact_name: string | null;
+  contact_email: string | null;
+};
+
 export default function AdminApprovalsPage() {
   const router = useRouter();
 
   const [approvals, setApprovals] = useState<Approval[]>([]);
+  const [sponsorMap, setSponsorMap] = useState<Record<string, SponsorInfo>>({});
+  const [profileMap, setProfileMap] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [processing, setProcessing] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -58,7 +66,43 @@ export default function AdminApprovalsPage() {
     if (approvalError) {
       setError(approvalError.message);
     } else {
-      setApprovals((data || []) as Approval[]);
+      const pending = (data || []) as Approval[];
+      setApprovals(pending);
+
+      const sponsorIds = [...new Set(pending.map((item) => item.sponsor_id))];
+      const requesterIds = [...new Set(pending.map((item) => item.requested_by))];
+
+      if (sponsorIds.length > 0) {
+        const { data: sponsorRows } = await supabase
+          .from("sponsors")
+          .select("id, company_name, contact_name, contact_email")
+          .in("id", sponsorIds);
+
+        const nextSponsorMap: Record<string, SponsorInfo> = {};
+        for (const row of sponsorRows || []) {
+          nextSponsorMap[row.id] = {
+            company_name: row.company_name,
+            contact_name: row.contact_name,
+            contact_email: row.contact_email,
+          };
+        }
+        setSponsorMap(nextSponsorMap);
+      }
+
+      if (requesterIds.length > 0) {
+        const { data: profileRows } = await supabase
+          .from("profiles")
+          .select("id, full_name")
+          .in("id", requesterIds);
+
+        const nextProfileMap: Record<string, string> = {};
+        for (const row of profileRows || []) {
+          if (row.full_name) {
+            nextProfileMap[row.id] = row.full_name;
+          }
+        }
+        setProfileMap(nextProfileMap);
+      }
     }
 
     setLoading(false);
@@ -289,16 +333,30 @@ export default function AdminApprovalsPage() {
 
                     <p>
                       <span className="text-gray-400">
-                        Sponsor ID:{" "}
+                        Sponsor:{" "}
                       </span>
-                      {approval.sponsor_id}
+                      {sponsorMap[approval.sponsor_id]?.company_name ||
+                        approval.sponsor_id}
                     </p>
+
+                    {sponsorMap[approval.sponsor_id]?.contact_name && (
+                      <p>
+                        <span className="text-gray-400">
+                          Sponsor contact:{" "}
+                        </span>
+                        {sponsorMap[approval.sponsor_id].contact_name}
+                        {sponsorMap[approval.sponsor_id].contact_email
+                          ? ` (${sponsorMap[approval.sponsor_id].contact_email})`
+                          : ""}
+                      </p>
+                    )}
 
                     <p>
                       <span className="text-gray-400">
-                        Requested by (employee ID):{" "}
+                        Requested by:{" "}
                       </span>
-                      {approval.requested_by}
+                      {profileMap[approval.requested_by] ||
+                        approval.requested_by}
                     </p>
                   </div>
 
