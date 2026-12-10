@@ -78,13 +78,17 @@ async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     }
 
     // Save AI-generated sponsor results
-sessionStorage.setItem("sponsors", JSON.stringify(data.sponsors));
+    const serializedSponsors = JSON.stringify(data.sponsors);
+    sessionStorage.setItem("sponsors", serializedSponsors);
+    localStorage.setItem("sponsors", serializedSponsors);
 
-// Save event details for the outreach email generator
-sessionStorage.setItem("eventDetails", JSON.stringify(eventDetails));
+    // Save event details for the outreach email generator
+    const serializedEventDetails = JSON.stringify(eventDetails);
+    sessionStorage.setItem("eventDetails", serializedEventDetails);
+    localStorage.setItem("eventDetails", serializedEventDetails);
 
-// Navigate to the Results page
-window.location.href = "/results";
+    // Navigate to the Results page
+    window.location.href = "/results";
 
   } catch (err) {
     setError(

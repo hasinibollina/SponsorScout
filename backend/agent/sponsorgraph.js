@@ -2,7 +2,10 @@
 const { StateGraph, Annotation, START, END } = require("@langchain/langgraph");
 const { searchSponsors } = require("../services/tavilyservice");
 const { analyzeWithGemini } = require("../services/geminiservice");
-const { searchSponsorContact } = require("../services/hunterservice");
+const {
+  searchSponsorContact,
+  isBlockedDomain,
+} = require("../services/hunterservice");
 
 // Node 1: Plan sponsor searches
 async function planSearches(state) {
@@ -138,14 +141,15 @@ Each object must follow this structure:
 
 [
   {
-    "companyName": "Company name",
-    "industry": "Industry",
-    "reason": "Why this company may fit the event",
-    "potentialSupport": ["Cloud Credits"],
-    "relevanceScore": 85,
-    "evidence": "Information found in the research",
-    "sourceUrls": ["https://example.com"]
-  }
+  "companyName": "Company name",
+  "industry": "Industry",
+  "reason": "Why this company may fit the event",
+  "potentialSupport": ["Cloud Credits"],
+  "relevanceScore": 85,
+  "evidence": "Information found in the research",
+  "sourceUrls": ["https://example.com"],
+  "officialWebsite": "https://company.com"
+}
 ]
 
 IMPORTANT:
@@ -157,6 +161,11 @@ IMPORTANT:
 - Scores must be numbers from 0 to 100.
 - Do not claim that potential sponsors have agreed to sponsor the event.
 - Return valid JSON only. No Markdown.
+- Identify the company's official homepage URL in officialWebsite (for example, "https://company.com") whenever clearly supported by the research or the company's official identity.
+- Do not use news websites, directories, event listings, or social media profiles
+  as the company's official website.
+- If the official website cannot be identified confidently,
+  return null for officialWebsite.
 `;
 
     const response = await analyzeWithGemini(prompt);
@@ -200,22 +209,45 @@ IMPORTANT:
 
   // Verify that every source URL actually appeared in the research.
   const analyzedWithVerifiedSources = uniqueSponsors.map((sponsor) => {
-    const relevantUrls = (sponsor.sourceUrls || []).filter((url) =>
-      compactResults.some((result) => result.url === url)
-    );
+  const relevantUrls = (sponsor.sourceUrls || []).filter((url) =>
+    compactResults.some((result) => result.url === url)
+  );
 
-    return {
-      companyName: sponsor.companyName,
-      industry: sponsor.industry,
-      reason: sponsor.reason,
-      potentialSupport: Array.isArray(sponsor.potentialSupport)
-        ? sponsor.potentialSupport
-        : [],
-      relevanceScore: Number(sponsor.relevanceScore),
-      evidence: sponsor.evidence,
-      sources: [...new Set(relevantUrls)],
-    };
-  });
+  let verifiedWebsite = null;
+
+  if (sponsor.officialWebsite) {
+    try {
+      const candidate = new URL(
+        sponsor.officialWebsite.startsWith("http")
+          ? sponsor.officialWebsite
+          : `https://${sponsor.officialWebsite}`
+      );
+
+      if (
+        ["https:", "http:"].includes(candidate.protocol) &&
+        candidate.hostname.includes(".") &&
+        !isBlockedDomain(candidate.hostname)
+      ) {
+        verifiedWebsite = candidate.origin;
+      }
+    } catch {
+      verifiedWebsite = null;
+    }
+  }
+
+  return {
+    companyName: sponsor.companyName,
+    industry: sponsor.industry,
+    reason: sponsor.reason,
+    potentialSupport: Array.isArray(sponsor.potentialSupport)
+      ? sponsor.potentialSupport
+      : [],
+    relevanceScore: Number(sponsor.relevanceScore),
+    evidence: sponsor.evidence,
+    sources: [...new Set(relevantUrls)],
+    website: verifiedWebsite,
+  };
+});
 
   console.log(
     `Sponsor analysis: Completed. Found ${analyzedWithVerifiedSources.length} unique sponsors.`
@@ -291,19 +323,56 @@ function rankSponsors(state) {
   return { finalSponsors };
 }
 // Node 5: Find verified sponsor contacts using Hunter
+
 async function findSponsorContacts(state) {
   console.log("Finding sponsor contacts using Hunter...");
 
-  const sponsorsWithContacts = await Promise.all(
-    (state.finalSponsors || []).map(async (sponsor) => {
-      try {
-        const contact = await searchSponsorContact(
-          sponsor.companyName,
-          sponsor.website || null
-        );
+  const sponsors = state.finalSponsors || [];
+  const sponsorsWithContacts = [];
+  const batchSize = 3;
 
-        if (!contact) {
-          console.log(`No verified contact found: ${sponsor.companyName}`);
+  for (let i = 0; i < sponsors.length; i += batchSize) {
+    const batch = sponsors.slice(i, i + batchSize);
+    const batchResults = await Promise.all(
+      batch.map(async (sponsor) => {
+        try {
+          const contact = await searchSponsorContact(
+            sponsor.companyName,
+            sponsor.website || null
+          );
+
+          if (!contact) {
+            console.log(`No usable contact found: ${sponsor.companyName}`);
+
+            return {
+              ...sponsor,
+              contactName: null,
+              contactEmail: null,
+              contactPosition: null,
+              contactDepartment: null,
+              verificationStatus: null,
+              contactMatchType: null,
+              contactSources: [],
+              contactProvider: null,
+            };
+          }
+
+          const { resolvedWebsite, ...contactFields } = contact;
+
+          console.log(
+            `Suitable contact found: ${sponsor.companyName} | ${contactFields.contactName || contactFields.contactEmail} | ${contactFields.contactPosition || "N/A"} | ${contactFields.contactMatchType}`
+          );
+
+          return {
+            ...sponsor,
+            website: sponsor.website || resolvedWebsite || null,
+            ...contactFields,
+          };
+        } catch (error) {
+          console.error(
+            `Contact lookup skipped for ${sponsor.companyName}:`,
+            error.message
+          );
 
           return {
             ...sponsor,
@@ -312,41 +381,22 @@ async function findSponsorContacts(state) {
             contactPosition: null,
             contactDepartment: null,
             verificationStatus: null,
+            contactMatchType: null,
             contactSources: [],
             contactProvider: null,
           };
         }
+      })
+    );
 
-        console.log(`Verified contact found: ${sponsor.companyName}`);
-
-        return {
-          ...sponsor,
-          ...contact,
-        };
-      } catch (error) {
-        console.error(
-          `Contact lookup skipped for ${sponsor.companyName}:`,
-          error.message
-        );
-
-        return {
-          ...sponsor,
-          contactName: null,
-          contactEmail: null,
-          contactPosition: null,
-          contactDepartment: null,
-          verificationStatus: null,
-          contactSources: [],
-          contactProvider: null,
-        };
-      }
-    })
-  );
+    sponsorsWithContacts.push(...batchResults);
+  }
 
   return {
     finalSponsors: sponsorsWithContacts,
   };
 }
+
 
 
 

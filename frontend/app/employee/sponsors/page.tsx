@@ -19,11 +19,28 @@ type Claim = {
   status: string;
 };
 
+type DiscoveredSponsor = {
+  companyName: string;
+  industry?: string;
+  website?: string | null;
+  contactName?: string | null;
+  contactEmail?: string | null;
+  contactPosition?: string | null;
+  contactMatchType?: string | null;
+  verificationStatus?: string | null;
+};
+
+const API_URL =
+  process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
+
 export default function EmployeeSponsorsPage() {
   const router = useRouter();
 
   const [sponsors, setSponsors] = useState<Sponsor[]>([]);
   const [assignedSponsors, setAssignedSponsors] = useState<Sponsor[]>([]);
+  const [discoveredSponsors, setDiscoveredSponsors] = useState<
+    DiscoveredSponsor[]
+  >([]);
   const [claims, setClaims] = useState<Claim[]>([]);
   const [userId, setUserId] = useState("");
 
@@ -36,6 +53,7 @@ export default function EmployeeSponsorsPage() {
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [lookingUp, setLookingUp] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
@@ -95,7 +113,155 @@ export default function EmployeeSponsorsPage() {
 
   useEffect(() => {
     loadData();
+
+    try {
+      const saved =
+        sessionStorage.getItem("sponsors") || localStorage.getItem("sponsors");
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          setDiscoveredSponsors(parsed);
+        }
+      }
+    } catch {
+      // Ignore invalid cached discovery data
+    }
   }, []);
+
+  async function lookupContactWithHunter(
+    companyNameValue: string,
+    websiteValue?: string | null
+  ) {
+    const response = await fetch(`${API_URL}/api/contacts/lookup`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        companyName: companyNameValue,
+        website: websiteValue || null,
+      }),
+    });
+
+    const data = await response.json();
+    if (!response.ok || !data.success) {
+      throw new Error(data.message || "Hunter contact lookup failed.");
+    }
+
+    return data.contact as {
+      contactName?: string | null;
+      contactEmail?: string | null;
+      contactPosition?: string | null;
+      website?: string | null;
+    } | null;
+  }
+
+  async function autoFillNewSponsorContact() {
+    setError("");
+    setSuccess("");
+
+    if (!company.trim()) {
+      setError("Enter a company name first to look up contact details.");
+      return;
+    }
+
+    setLookingUp(true);
+    try {
+      const contact = await lookupContactWithHunter(
+        company.trim(),
+        website.trim() || null
+      );
+
+      if (!contact || !contact.contactEmail) {
+        setError(
+          "No Hunter contact found for this company yet. You can still enter one manually."
+        );
+        return;
+      }
+
+      if (contact.contactName) setContactName(contact.contactName);
+      if (contact.contactEmail) setContactEmail(contact.contactEmail);
+      if (!website.trim() && contact.website) setWebsite(contact.website);
+
+      setSuccess(
+        `Prefilled contact from Hunter: ${contact.contactName || contact.contactEmail} (${contact.contactEmail})`
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not look up contact."
+      );
+    } finally {
+      setLookingUp(false);
+    }
+  }
+
+  async function importDiscoveredSponsor(item: DiscoveredSponsor) {
+    setError("");
+    setSuccess("");
+    setSaving(true);
+
+    try {
+      const companyName = item.companyName.trim();
+      const { data: existing } = await supabase
+        .from("sponsors")
+        .select("id")
+        .ilike("company_name", companyName)
+        .limit(1);
+
+      let sponsorId = existing?.[0]?.id;
+
+      if (!sponsorId) {
+        const { data: inserted, error: insertError } = await supabase
+          .from("sponsors")
+          .insert({
+            company_name: companyName,
+            category: item.industry || null,
+            website: item.website || null,
+            contact_name: item.contactName || null,
+            contact_email: item.contactEmail || null,
+            status: "not_contacted",
+            assigned_employee_id: null,
+          })
+          .select("id")
+          .single();
+
+        if (insertError) {
+          throw new Error(insertError.message);
+        }
+
+        sponsorId = inserted.id;
+      }
+
+      const { error: claimError } = await supabase
+        .from("approval_requests")
+        .insert({
+          sponsor_id: sponsorId,
+          requested_by: userId,
+          action_type: "sponsor_claim",
+          subject: `Ownership request: ${companyName}`,
+          message: `I would like to claim ${companyName} as my sponsor.`,
+          recipient_email: item.contactEmail || "",
+          status: "pending",
+        });
+
+      if (claimError) {
+        throw new Error(
+          claimError.code === "23505"
+            ? "You already requested ownership for this company."
+            : claimError.message
+        );
+      }
+
+      setSuccess(
+        `${companyName} saved with prefilled Hunter contact and ownership request sent to Admin!`
+      );
+      await loadData();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not save sponsor."
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
 
   async function addSponsor(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -103,14 +269,35 @@ export default function EmployeeSponsorsPage() {
     setSuccess("");
     setSaving(true);
 
+    let finalWebsite = website.trim() || null;
+    let finalContactName = contactName.trim() || null;
+    let finalContactEmail = contactEmail.trim() || null;
+
+    if (!finalContactEmail && company.trim()) {
+      try {
+        const lookedUp = await lookupContactWithHunter(
+          company.trim(),
+          finalWebsite
+        );
+        if (lookedUp) {
+          finalContactName = finalContactName || lookedUp.contactName || null;
+          finalContactEmail =
+            finalContactEmail || lookedUp.contactEmail || null;
+          finalWebsite = finalWebsite || lookedUp.website || null;
+        }
+      } catch {
+        // Non-fatal: still allow adding sponsor if Hunter lookup fails
+      }
+    }
+
     const { data, error: insertError } = await supabase
       .from("sponsors")
       .insert({
         company_name: company.trim(),
         category: category.trim() || null,
-        website: website.trim() || null,
-        contact_name: contactName.trim() || null,
-        contact_email: contactEmail.trim(),
+        website: finalWebsite,
+        contact_name: finalContactName,
+        contact_email: finalContactEmail,
         status: "not_contacted",
         assigned_employee_id: null,
       })
@@ -135,7 +322,7 @@ export default function EmployeeSponsorsPage() {
         action_type: "sponsor_claim",
         subject: `Ownership request: ${company.trim()}`,
         message: `I would like to claim ${company.trim()} as my sponsor.`,
-        recipient_email: "",
+        recipient_email: finalContactEmail || "",
         status: "pending",
       });
 
@@ -149,7 +336,11 @@ export default function EmployeeSponsorsPage() {
       return;
     }
 
-    setSuccess("Company added and ownership request sent to Admin!");
+    setSuccess(
+      finalContactEmail
+        ? `Company added with contact (${finalContactEmail}) and ownership request sent to Admin!`
+        : "Company added and ownership request sent to Admin!"
+    );
 
     setCompany("");
     setCategory("");
@@ -232,6 +423,18 @@ export default function EmployeeSponsorsPage() {
     sponsor.company_name.toLowerCase().includes(search.toLowerCase())
   );
 
+  const knownCompanyNames = new Set(
+    [...sponsors, ...assignedSponsors].map((item) =>
+      item.company_name.trim().toLowerCase()
+    )
+  );
+
+  const newDiscoveredSponsors = discoveredSponsors.filter(
+    (item) =>
+      item.companyName &&
+      !knownCompanyNames.has(item.companyName.trim().toLowerCase())
+  );
+
   if (loading) {
     return (
       <main className="min-h-screen bg-[#111] p-10 text-white">
@@ -256,12 +459,21 @@ export default function EmployeeSponsorsPage() {
             Find companies and request ownership. Admin approval is required.
           </p>
 
-          <button
-            onClick={() => router.push("/dashboard")}
-            className="mt-4 text-sm text-[#D65A50] hover:underline"
-          >
-            ← Back to Dashboard
-          </button>
+          <div className="mt-4 flex flex-wrap gap-5">
+            <button
+              onClick={() => router.push("/dashboard")}
+              className="text-sm text-[#D65A50] hover:underline"
+            >
+              ← Back to Dashboard
+            </button>
+
+            <button
+              onClick={() => router.push("/employee/submit")}
+              className="text-sm text-white/80 hover:text-[#D65A50] hover:underline"
+            >
+              Go to Outreach & Email Generator →
+            </button>
+          </div>
         </header>
 
         {error && (
@@ -274,6 +486,60 @@ export default function EmployeeSponsorsPage() {
           <p className="mb-5 rounded-md border border-green-500/30 bg-green-500/10 p-4 text-sm text-green-300">
             {success}
           </p>
+        )}
+
+        {newDiscoveredSponsors.length > 0 && (
+          <section className="mb-8 rounded-lg border border-[#B7352D]/40 bg-[#181818] p-6">
+            <h2 className="text-xl font-semibold">
+              Discovered Sponsors (Prefilled via AI & Hunter)
+            </h2>
+            <p className="mt-1 text-sm text-white/50">
+              These companies and their Hunter contacts came from your recent AI
+              discovery. Save and request ownership in one click.
+            </p>
+
+            <div className="mt-5 grid gap-4 md:grid-cols-2">
+              {newDiscoveredSponsors.map((item) => (
+                <article
+                  key={item.companyName}
+                  className="rounded-lg border border-white/10 bg-[#111] p-4"
+                >
+                  <h3 className="text-base font-semibold">
+                    {item.companyName}
+                  </h3>
+                  <p className="mt-1 text-xs text-white/50">
+                    {item.industry || "Category not specified"}
+                  </p>
+                  {item.website && (
+                    <p className="mt-1 break-all text-xs text-[#D65A50]">
+                      {item.website}
+                    </p>
+                  )}
+
+                  <div className="mt-3 space-y-1 text-xs text-white/75">
+                    <p>
+                      <span className="text-white/45">Contact:</span>{" "}
+                      {item.contactName || "Not listed"}
+                      {item.contactPosition ? ` (${item.contactPosition})` : ""}
+                    </p>
+                    <p>
+                      <span className="text-white/45">Email:</span>{" "}
+                      {item.contactEmail || "Will auto-lookup if available"}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => importDiscoveredSponsor(item)}
+                    className="mt-4 rounded-md bg-[#B7352D] px-4 py-2 text-xs font-semibold hover:bg-[#8F2926] disabled:opacity-50"
+                  >
+                    {saving ? "Saving..." : "Save & Request Ownership"}
+                  </button>
+                </article>
+              ))}
+            </div>
+          </section>
         )}
 
         <section className="mb-8 rounded-lg border border-white/10 bg-[#181818] p-6">
@@ -313,26 +579,38 @@ export default function EmployeeSponsorsPage() {
             />
 
             <input
-              required
               type="email"
               value={contactEmail}
               onChange={(e) => setContactEmail(e.target.value)}
-              placeholder="Verified sponsor contact email"
+              placeholder="Sponsor contact email (leave blank to auto-fill via Hunter)"
               className="w-full rounded-md border border-white/15 bg-[#111] p-3 text-white"
             />
 
-            <button
-              disabled={saving}
-              className="rounded-md bg-[#B7352D] px-6 py-3 text-sm font-semibold disabled:opacity-50"
-            >
-              {saving ? "Submitting..." : "Add Company & Request Ownership"}
-            </button>
+            <div className="flex flex-wrap gap-3">
+              <button
+                type="button"
+                disabled={lookingUp || saving}
+                onClick={autoFillNewSponsorContact}
+                className="rounded-md border border-[#B7352D] px-5 py-3 text-sm font-semibold hover:bg-[#B7352D]/20 disabled:opacity-50"
+              >
+                {lookingUp
+                  ? "Searching Hunter..."
+                  : "Auto-fill Contact via Hunter"}
+              </button>
+
+              <button
+                disabled={saving || lookingUp}
+                className="rounded-md bg-[#B7352D] px-6 py-3 text-sm font-semibold disabled:opacity-50"
+              >
+                {saving ? "Submitting..." : "Add Company & Request Ownership"}
+              </button>
+            </div>
           </form>
 
           <p className="mt-3 text-xs text-white/40">
             Adding a company does not give you ownership. Admin must approve
-            your request. Enter a verified contact email so it can be used
-            when preparing outreach drafts.
+            your request. Hunter will automatically prefill contact details
+            if left blank.
           </p>
         </section>
 
@@ -353,6 +631,10 @@ export default function EmployeeSponsorsPage() {
                   sponsor={sponsor}
                   saving={saving}
                   onSave={updateContactDetails}
+                  onLookupHunter={lookupContactWithHunter}
+                  onPrepareOutreach={() =>
+                    router.push(`/employee/submit?sponsorId=${sponsor.id}`)
+                  }
                 />
               ))}
             </div>
@@ -401,6 +683,15 @@ export default function EmployeeSponsorsPage() {
                       </p>
                     )}
 
+                    {(sponsor.contact_name || sponsor.contact_email) && (
+                      <p className="mt-2 text-xs text-white/60">
+                        Contact:{" "}
+                        {[sponsor.contact_name, sponsor.contact_email]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                    )}
+
                     {existingClaim ? (
                       <p className="mt-5 text-sm text-yellow-400">
                         Your request: {existingClaim.status}
@@ -429,18 +720,59 @@ function AssignedSponsorCard({
   sponsor,
   saving,
   onSave,
+  onLookupHunter,
+  onPrepareOutreach,
 }: {
   sponsor: Sponsor;
   saving: boolean;
   onSave: (id: string, name: string, email: string) => Promise<void>;
+  onLookupHunter: (
+    companyName: string,
+    website?: string | null
+  ) => Promise<{
+    contactName?: string | null;
+    contactEmail?: string | null;
+    website?: string | null;
+  } | null>;
+  onPrepareOutreach: () => void;
 }) {
   const [name, setName] = useState(sponsor.contact_name || "");
   const [email, setEmail] = useState(sponsor.contact_email || "");
+  const [fetchingHunter, setFetchingHunter] = useState(false);
+  const [cardNotice, setCardNotice] = useState("");
 
   useEffect(() => {
     setName(sponsor.contact_name || "");
     setEmail(sponsor.contact_email || "");
   }, [sponsor.contact_name, sponsor.contact_email]);
+
+  async function handleAutoFill() {
+    setFetchingHunter(true);
+    setCardNotice("");
+
+    try {
+      const contact = await onLookupHunter(
+        sponsor.company_name,
+        sponsor.website
+      );
+
+      if (!contact || !contact.contactEmail) {
+        setCardNotice("No contact found in Hunter.");
+        return;
+      }
+
+      const nextName = contact.contactName || name;
+      const nextEmail = contact.contactEmail;
+      setName(nextName);
+      setEmail(nextEmail);
+      await onSave(sponsor.id, nextName, nextEmail);
+      setCardNotice("Prefilled & saved from Hunter!");
+    } catch {
+      setCardNotice("Hunter lookup failed.");
+    } finally {
+      setFetchingHunter(false);
+    }
+  }
 
   return (
     <article className="rounded-lg border border-green-500/30 bg-[#181818] p-5">
@@ -487,14 +819,37 @@ function AssignedSponsorCard({
           className="w-full rounded-md border border-white/15 bg-[#111] p-3 text-sm text-white"
         />
 
-        <button
-          type="button"
-          disabled={saving}
-          onClick={() => onSave(sponsor.id, name, email)}
-          className="rounded-md border border-[#B7352D] px-4 py-2 text-sm hover:bg-[#B7352D] disabled:opacity-50"
-        >
-          {saving ? "Saving..." : "Save Contact Details"}
-        </button>
+        {cardNotice && (
+          <p className="text-xs text-[#D65A50]">{cardNotice}</p>
+        )}
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={saving || fetchingHunter}
+            onClick={handleAutoFill}
+            className="rounded-md border border-white/20 px-4 py-2 text-sm hover:border-[#B7352D] disabled:opacity-50"
+          >
+            {fetchingHunter ? "Finding..." : "Auto-fill via Hunter"}
+          </button>
+
+          <button
+            type="button"
+            disabled={saving || fetchingHunter}
+            onClick={() => onSave(sponsor.id, name, email)}
+            className="rounded-md border border-[#B7352D] px-4 py-2 text-sm hover:bg-[#B7352D] disabled:opacity-50"
+          >
+            {saving ? "Saving..." : "Save Contact Details"}
+          </button>
+
+          <button
+            type="button"
+            onClick={onPrepareOutreach}
+            className="rounded-md bg-[#B7352D] px-4 py-2 text-sm font-semibold hover:bg-[#8F2926]"
+          >
+            Prepare Outreach →
+          </button>
+        </div>
       </div>
     </article>
   );

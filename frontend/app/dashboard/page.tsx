@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "../../lib/supabase";
 
@@ -109,9 +110,42 @@ export default function DashboardPage() {
           </h3>
           <p className="mt-2 text-sm text-gray-400">
             {profile?.role === "admin"
-              ? "You will manage employees, sponsor assignments and outgoing communication approvals."
-              : "You will manage your assigned sponsors and submit outreach drafts for Admin approval."}
+              ? "Manage sponsor ownership claims and outgoing communication approvals."
+              : "Discover sponsors, claim companies with prefilled contacts, and submit AI-generated outreach drafts for approval."}
           </p>
+
+          <div className="mt-6 flex flex-wrap gap-3">
+            <Link
+              href="/discover"
+              className="rounded-lg bg-[#B7352D] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#8F2926]"
+            >
+              Discover Sponsors →
+            </Link>
+
+            {profile?.role === "admin" ? (
+              <Link
+                href="/admin/approvals"
+                className="rounded-lg border border-white/20 px-5 py-2.5 text-sm font-semibold text-white hover:border-[#B7352D]"
+              >
+                Pending Approvals
+              </Link>
+            ) : (
+              <>
+                <Link
+                  href="/employee/sponsors"
+                  className="rounded-lg border border-white/20 px-5 py-2.5 text-sm font-semibold text-white hover:border-[#B7352D]"
+                >
+                  My Sponsors &amp; Claims
+                </Link>
+                <Link
+                  href="/employee/submit"
+                  className="rounded-lg border border-white/20 px-5 py-2.5 text-sm font-semibold text-white hover:border-[#B7352D]"
+                >
+                  Outreach &amp; Email Generator
+                </Link>
+              </>
+            )}
+          </div>
         </div>
       </section>
     </main>

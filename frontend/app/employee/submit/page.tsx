@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "../../../lib/supabase";
 
@@ -11,6 +12,7 @@ type Sponsor = {
   contact_name: string | null;
   contact_email: string | null;
   category: string | null;
+  website: string | null;
   status: string;
 };
 
@@ -51,6 +53,10 @@ export default function EmployeeSubmitPage() {
   const [sponsors, setSponsors] = useState<Sponsor[]>([]);
   const [requests, setRequests] = useState<Request[]>([]);
   const [selectedSponsor, setSelectedSponsor] = useState("");
+  const [contactName, setContactName] = useState("");
+  const [contactPosition, setContactPosition] = useState("");
+  const [companyCategory, setCompanyCategory] = useState("");
+  const [companyWebsite, setCompanyWebsite] = useState("");
   const [recipient, setRecipient] = useState("");
   const [subject, setSubject] = useState("");
   const [message, setMessage] = useState("");
@@ -68,6 +74,8 @@ export default function EmployeeSubmitPage() {
     useState<ResearchSource[]>([]);
 
   const [loading, setLoading] = useState(true);
+  const [lookingUpContact, setLookingUpContact] = useState(false);
+  const [contactStatus, setContactStatus] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState("");
@@ -76,7 +84,9 @@ export default function EmployeeSubmitPage() {
   // Load the event details saved on the Discover page.
   useEffect(() => {
     try {
-      const savedDetails = sessionStorage.getItem("eventDetails");
+      const savedDetails =
+        sessionStorage.getItem("eventDetails") ||
+        localStorage.getItem("eventDetails");
 
       if (!savedDetails) {
         return;
@@ -115,6 +125,186 @@ export default function EmployeeSubmitPage() {
     }
   }, []);
 
+  function getCachedDiscoveryContact(companyName: string) {
+    try {
+      const raw =
+        sessionStorage.getItem("sponsors") || localStorage.getItem("sponsors");
+      if (!raw) return null;
+      const list = JSON.parse(raw);
+      if (!Array.isArray(list)) return null;
+      return (
+        list.find(
+          (item) =>
+            typeof item?.companyName === "string" &&
+            item.companyName.trim().toLowerCase() ===
+              companyName.trim().toLowerCase()
+        ) || null
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  async function lookupAndPrefillContact(
+    sponsor: Sponsor,
+    activeUserId: string,
+    forceRefresh = false
+  ) {
+    setLookingUpContact(true);
+    setContactStatus("Searching Hunter for contact details...");
+
+    try {
+      const response = await fetch(`${API_URL}/api/contacts/lookup`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          companyName: sponsor.company_name,
+          website: sponsor.website || null,
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok || !data.success || !data.contact) {
+        setContactStatus(
+          sponsor.contact_email
+            ? "Using saved sponsor contact details."
+            : "No Hunter contact found automatically. You can enter an email manually."
+        );
+        return null;
+      }
+
+      const found = data.contact as {
+        contactName?: string | null;
+        contactEmail?: string | null;
+        contactPosition?: string | null;
+        website?: string | null;
+        contactMatchType?: string | null;
+      };
+
+      const nextName =
+        (forceRefresh ? found.contactName : sponsor.contact_name || found.contactName) ||
+        "";
+      const nextEmail =
+        (forceRefresh ? found.contactEmail : sponsor.contact_email || found.contactEmail) ||
+        "";
+      const nextWebsite = sponsor.website || found.website || "";
+
+      if (nextName) setContactName(nextName);
+      if (nextEmail) setRecipient(nextEmail);
+      if (found.contactPosition) setContactPosition(found.contactPosition);
+      if (nextWebsite) setCompanyWebsite(nextWebsite);
+
+      if (
+        activeUserId &&
+        (nextEmail !== (sponsor.contact_email || "") ||
+          nextName !== (sponsor.contact_name || "") ||
+          nextWebsite !== (sponsor.website || ""))
+      ) {
+        await supabase
+          .from("sponsors")
+          .update({
+            contact_name: nextName || null,
+            contact_email: nextEmail || null,
+            website: nextWebsite || null,
+          })
+          .eq("id", sponsor.id)
+          .eq("assigned_employee_id", activeUserId);
+
+        setSponsors((prev) =>
+          prev.map((item) =>
+            item.id === sponsor.id
+              ? {
+                  ...item,
+                  contact_name: nextName || null,
+                  contact_email: nextEmail || null,
+                  website: nextWebsite || null,
+                }
+              : item
+          )
+        );
+      }
+
+      setContactStatus(
+        nextEmail
+          ? `Contact prefilled via Hunter (${found.contactMatchType || "Verified match"}).`
+          : "No email found via Hunter."
+      );
+
+      return {
+        contactName: nextName,
+        contactEmail: nextEmail,
+        contactPosition: found.contactPosition || "",
+        website: nextWebsite,
+      };
+    } catch {
+      setContactStatus(
+        sponsor.contact_email
+          ? "Using saved sponsor contact details."
+          : "Hunter lookup could not complete right now."
+      );
+      return null;
+    } finally {
+      setLookingUpContact(false);
+    }
+  }
+
+  async function applySponsorSelection(
+    sponsor: Sponsor,
+    activeUserId: string
+  ) {
+    setSelectedSponsor(sponsor.id);
+    setMessage("");
+    setResearchSources([]);
+    setContactStatus("");
+
+    const cached = getCachedDiscoveryContact(sponsor.company_name);
+
+    const initialName = sponsor.contact_name || cached?.contactName || "";
+    const initialEmail = sponsor.contact_email || cached?.contactEmail || "";
+    const initialPosition = cached?.contactPosition || "";
+    const initialWebsite = sponsor.website || cached?.website || "";
+    const initialCategory = sponsor.category || cached?.industry || "";
+
+    setContactName(initialName);
+    setRecipient(initialEmail);
+    setContactPosition(initialPosition);
+    setCompanyCategory(initialCategory);
+    setCompanyWebsite(initialWebsite);
+
+    const savedDetailsRaw =
+      sessionStorage.getItem("eventDetails") ||
+      localStorage.getItem("eventDetails");
+    let loadedEventName = eventName;
+    if (!loadedEventName && savedDetailsRaw) {
+      try {
+        loadedEventName = JSON.parse(savedDetailsRaw).eventName || "";
+      } catch {
+        loadedEventName = "";
+      }
+    }
+
+    setSubject(
+      loadedEventName
+        ? `Sponsorship Opportunity: ${loadedEventName} x ${sponsor.company_name}`
+        : `Sponsorship Opportunity with ${sponsor.company_name}`
+    );
+
+    if (!initialEmail || !initialName) {
+      await lookupAndPrefillContact(
+        {
+          ...sponsor,
+          contact_name: initialName || null,
+          contact_email: initialEmail || null,
+          website: initialWebsite || null,
+        },
+        activeUserId
+      );
+    } else {
+      setContactStatus("Contact details prefilled automatically.");
+    }
+  }
+
   async function loadData() {
     setLoading(true);
     setError("");
@@ -134,7 +324,7 @@ export default function EmployeeSubmitPage() {
       await supabase
         .from("sponsors")
         .select(
-          "id, company_name, contact_name, contact_email, category, status"
+          "id, company_name, contact_name, contact_email, category, website, status"
         )
         .eq("assigned_employee_id", user.id)
         .order("company_name");
@@ -145,7 +335,8 @@ export default function EmployeeSubmitPage() {
       return;
     }
 
-    setSponsors(sponsorData || []);
+    const loadedSponsors = (sponsorData || []) as Sponsor[];
+    setSponsors(loadedSponsors);
 
     const { data: requestData, error: requestError } =
       await supabase
@@ -163,6 +354,17 @@ export default function EmployeeSubmitPage() {
     }
 
     setLoading(false);
+
+    const requestedSponsorId = new URLSearchParams(window.location.search).get(
+      "sponsorId"
+    );
+    const initialSponsor =
+      loadedSponsors.find((item) => item.id === requestedSponsorId) ||
+      (loadedSponsors.length === 1 ? loadedSponsors[0] : null);
+
+    if (initialSponsor) {
+      await applySponsorSelection(initialSponsor, user.id);
+    }
   }
 
   useEffect(() => {
@@ -170,24 +372,23 @@ export default function EmployeeSubmitPage() {
   }, []);
 
   function handleSponsorChange(sponsorId: string) {
-    setSelectedSponsor(sponsorId);
-    setMessage("");
-    setResearchSources([]);
-
     const sponsor = sponsors.find(
       (item) => item.id === sponsorId
     );
 
     if (sponsor) {
-      // Automatically fill the saved contact email.
-      setRecipient(sponsor.contact_email || "");
-
-      setSubject(
-        `Sponsorship Opportunity with ${sponsor.company_name}`
-      );
+      void applySponsorSelection(sponsor, userId);
     } else {
+      setSelectedSponsor("");
+      setContactName("");
+      setContactPosition("");
+      setCompanyCategory("");
+      setCompanyWebsite("");
       setRecipient("");
       setSubject("");
+      setMessage("");
+      setResearchSources([]);
+      setContactStatus("");
     }
   }
 
@@ -215,6 +416,21 @@ export default function EmployeeSubmitPage() {
     setGenerating(true);
 
     try {
+      let activeContactName = contactName.trim() || sponsor.contact_name || "";
+      let activeRecipient = recipient.trim() || sponsor.contact_email || "";
+      let activePosition = contactPosition.trim();
+      let activeWebsite = companyWebsite.trim() || sponsor.website || "";
+
+      if (!activeRecipient || !activeContactName) {
+        const lookedUp = await lookupAndPrefillContact(sponsor, userId);
+        if (lookedUp) {
+          activeContactName = activeContactName || lookedUp.contactName;
+          activeRecipient = activeRecipient || lookedUp.contactEmail;
+          activePosition = activePosition || lookedUp.contactPosition;
+          activeWebsite = activeWebsite || lookedUp.website;
+        }
+      }
+
       const needs = sponsorshipNeeds
         .split(",")
         .map((item) => item.trim())
@@ -229,8 +445,11 @@ export default function EmployeeSubmitPage() {
           },
           body: JSON.stringify({
             companyName: sponsor.company_name,
-            companyCategory: sponsor.category,
-            contactName: sponsor.contact_name,
+            companyCategory: companyCategory || sponsor.category,
+            companyWebsite: activeWebsite || null,
+            contactName: activeContactName || null,
+            contactPosition: activePosition || null,
+            contactEmail: activeRecipient || null,
 
             eventName,
             eventDescription,
@@ -240,11 +459,6 @@ export default function EmployeeSubmitPage() {
             audienceSize,
             sponsorshipNeeds: needs,
             budget,
-
-            // Also provide the backend's standard event field names.
-            description: eventDescription,
-            category: eventCategory,
-            location: eventLocation,
           }),
         }
       );
@@ -257,11 +471,26 @@ export default function EmployeeSubmitPage() {
         );
       }
 
+      if (data.contact) {
+        if (!activeContactName && data.contact.contactName) {
+          setContactName(data.contact.contactName);
+        }
+        if (!activeRecipient && data.contact.contactEmail) {
+          setRecipient(data.contact.contactEmail);
+        }
+        if (!activePosition && data.contact.contactPosition) {
+          setContactPosition(data.contact.contactPosition);
+        }
+        if (!activeWebsite && data.contact.website) {
+          setCompanyWebsite(data.contact.website);
+        }
+      }
+
       setMessage(data.message || "");
       setResearchSources(data.research || []);
 
       setSuccess(
-        "AI email generated! Review and edit it before submitting."
+        "AI email generated using prefilled sponsor contact details! Review it and submit for Admin approval."
       );
     } catch (err) {
       setError(
@@ -316,10 +545,15 @@ export default function EmployeeSubmitPage() {
     );
 
     setSelectedSponsor("");
+    setContactName("");
+    setContactPosition("");
+    setCompanyCategory("");
+    setCompanyWebsite("");
     setRecipient("");
     setSubject("");
     setMessage("");
     setResearchSources([]);
+    setContactStatus("");
 
     await loadData();
     setSubmitting(false);
@@ -357,12 +591,28 @@ export default function EmployeeSubmitPage() {
             </p>
           </div>
 
-          <button
-            onClick={logout}
-            className="rounded-md border border-white/20 px-4 py-2 text-sm hover:border-[#B7352D]"
-          >
-            Log out
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            <Link
+              href="/employee/sponsors"
+              className="rounded-md border border-white/20 px-4 py-2 text-sm hover:border-[#B7352D]"
+            >
+              ← My Sponsors
+            </Link>
+
+            <Link
+              href="/dashboard"
+              className="rounded-md border border-white/20 px-4 py-2 text-sm hover:border-[#B7352D]"
+            >
+              Dashboard
+            </Link>
+
+            <button
+              onClick={logout}
+              className="rounded-md border border-white/20 px-4 py-2 text-sm hover:border-[#B7352D]"
+            >
+              Log out
+            </button>
+          </div>
         </header>
 
         {error && (
@@ -410,6 +660,88 @@ export default function EmployeeSubmitPage() {
                   ))}
                 </select>
               </div>
+
+              {selectedSponsor && (
+                <div className="rounded-md border border-white/10 bg-[#111] p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-white">
+                      Prefilled Sponsor &amp; Contact Details
+                    </h3>
+
+                    <button
+                      type="button"
+                      disabled={lookingUpContact || generating}
+                      onClick={() => {
+                        const sponsor = sponsors.find(
+                          (item) => item.id === selectedSponsor
+                        );
+                        if (sponsor) {
+                          void lookupAndPrefillContact(sponsor, userId, true);
+                        }
+                      }}
+                      className="rounded-md border border-[#B7352D]/60 px-3 py-1.5 text-xs font-medium text-[#D65A50] hover:bg-[#B7352D]/15 disabled:opacity-50"
+                    >
+                      {lookingUpContact
+                        ? "Searching Hunter..."
+                        : "Refresh Contact via Hunter"}
+                    </button>
+                  </div>
+
+                  {contactStatus && (
+                    <p className="mt-2 text-xs text-white/60">{contactStatus}</p>
+                  )}
+
+                  <div className="mt-4 grid gap-4 md:grid-cols-2">
+                    <div>
+                      <label className="mb-1.5 block text-xs text-white/55">
+                        Contact person
+                      </label>
+                      <input
+                        value={contactName}
+                        onChange={(e) => setContactName(e.target.value)}
+                        placeholder="Auto-filled from Hunter / Sponsor"
+                        className="w-full rounded-md border border-white/15 bg-[#181818] p-2.5 text-sm text-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="mb-1.5 block text-xs text-white/55">
+                        Role / Position
+                      </label>
+                      <input
+                        value={contactPosition}
+                        onChange={(e) => setContactPosition(e.target.value)}
+                        placeholder="e.g. Head of Partnerships"
+                        className="w-full rounded-md border border-white/15 bg-[#181818] p-2.5 text-sm text-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="mb-1.5 block text-xs text-white/55">
+                        Company industry
+                      </label>
+                      <input
+                        value={companyCategory}
+                        onChange={(e) => setCompanyCategory(e.target.value)}
+                        placeholder="Industry / category"
+                        className="w-full rounded-md border border-white/15 bg-[#181818] p-2.5 text-sm text-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="mb-1.5 block text-xs text-white/55">
+                        Company website
+                      </label>
+                      <input
+                        value={companyWebsite}
+                        onChange={(e) => setCompanyWebsite(e.target.value)}
+                        placeholder="https://company.com"
+                        className="w-full rounded-md border border-white/15 bg-[#181818] p-2.5 text-sm text-white"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="border-t border-white/10 pt-5">
                 <h3 className="mb-4 font-semibold">
@@ -554,10 +886,10 @@ export default function EmployeeSubmitPage() {
                   placeholder="sponsor@company.com"
                 />
 
-                {!recipient && selectedSponsor && (
+                {!recipient && selectedSponsor && !lookingUpContact && (
                   <p className="mt-2 text-xs text-yellow-400">
-                    No contact email is saved for this sponsor. Enter a verified
-                    contact email before submitting.
+                    No contact email was found automatically for this sponsor.
+                    Enter a verified contact email or click Refresh Contact via Hunter.
                   </p>
                 )}
               </div>
@@ -616,7 +948,7 @@ export default function EmployeeSubmitPage() {
 
           {requests.length === 0 ? (
             <p className="text-sm text-white/50">
-              You haven't submitted any drafts yet.
+              You haven&apos;t submitted any drafts yet.
             </p>
           ) : (
             <div className="space-y-4">
