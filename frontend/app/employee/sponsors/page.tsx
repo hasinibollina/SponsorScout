@@ -682,6 +682,13 @@ export default function EmployeeSponsorsPage() {
               </button>
 
               <button
+                onClick={() => router.push("/calendar")}
+                className="text-sm text-white/80 hover:text-[#D65A50] hover:underline"
+              >
+                Meeting Calendar →
+              </button>
+
+              <button
                 onClick={() => router.push("/employee/submit")}
                 className="text-sm text-white/80 hover:text-[#D65A50] hover:underline"
               >
@@ -868,6 +875,9 @@ export default function EmployeeSponsorsPage() {
                   onPrepareOutreach={() =>
                     router.push(`/employee/submit?sponsorId=${sponsor.id}`)
                   }
+                  onScheduleMeeting={() =>
+                    router.push(`/calendar?sponsorId=${sponsor.id}`)
+                  }
                 />
               ))}
             </div>
@@ -971,6 +981,7 @@ function AssignedSponsorCard({
   onReverify,
   onLookupHunter,
   onPrepareOutreach,
+  onScheduleMeeting,
 }: {
   sponsor: Sponsor;
   saving: boolean;
@@ -990,6 +1001,7 @@ function AssignedSponsorCard({
     website?: string | null;
   } | null>;
   onPrepareOutreach: () => void;
+  onScheduleMeeting: () => void;
 }) {
   const [name, setName] = useState(sponsor.contact_name || "");
   const [email, setEmail] = useState(sponsor.contact_email || "");
@@ -1242,6 +1254,16 @@ function AssignedSponsorCard({
           >
             Prepare Outreach →
           </button>
+
+          {sponsor.status === "interested" && (
+            <button
+              type="button"
+              onClick={onScheduleMeeting}
+              className="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-sm font-semibold text-emerald-300 hover:bg-emerald-500/20"
+            >
+              Schedule Meeting
+            </button>
+          )}
         </div>
       </div>
 

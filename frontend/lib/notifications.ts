@@ -1,3 +1,5 @@
+import { supabase } from "./supabase";
+
 export type NotificationType =
   | "sponsor_claim_requested"
   | "sponsor_claim_approved"
@@ -100,9 +102,33 @@ export function resolveNotificationTarget(item: NotificationRecord): string {
         ? `/employee/submit?sponsorId=${item.related_sponsor_id}`
         : "/employee/submit";
     case "sponsor_status_changed":
-    case "upcoming_meeting":
       return "/pipeline";
+    case "upcoming_meeting":
+      return "/calendar";
     default:
       return "/dashboard";
+  }
+}
+
+export function formatNotificationsLoadError(error: {
+  code?: string | null;
+  message?: string | null;
+}): string {
+  const msg = error.message || "Failed to load notifications.";
+  if (
+    error.code === "PGRST205" ||
+    msg.toLowerCase().includes("schema cache") ||
+    msg.toLowerCase().includes("public.notifications")
+  ) {
+    return "Supabase table 'public.notifications' is missing from the schema cache. Run supabase/migrations/202612100006_notifications_centre.sql in Supabase SQL Editor and refresh.";
+  }
+  return msg;
+}
+
+export async function syncUpcomingMeetingReminders(): Promise<void> {
+  try {
+    await supabase.rpc("sync_upcoming_meeting_reminders");
+  } catch {
+    // Migration 202612110001 may not be applied yet; ignore safely
   }
 }

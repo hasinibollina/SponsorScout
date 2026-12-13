@@ -7,7 +7,9 @@ import { supabase } from "../lib/supabase";
 import {
   NOTIFICATION_TYPE_META,
   NotificationRecord,
+  formatNotificationsLoadError,
   resolveNotificationTarget,
+  syncUpcomingMeetingReminders,
 } from "../lib/notifications";
 
 export default function NotificationsBell() {
@@ -18,6 +20,7 @@ export default function NotificationsBell() {
   const [filter, setFilter] = useState<"all" | "unread">("all");
   const [userId, setUserId] = useState<string | null>(null);
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
+  const [unreadTotal, setUnreadTotal] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [markingAll, setMarkingAll] = useState(false);
@@ -35,18 +38,33 @@ export default function NotificationsBell() {
     const uid = authData.user.id;
     setUserId(uid);
 
-    const { data, error: queryError } = await supabase
-      .from("notifications")
-      .select("*")
-      .eq("recipient_user_id", uid)
-      .order("created_at", { ascending: false })
-      .limit(25);
+    await syncUpcomingMeetingReminders();
 
-    if (queryError) {
-      setError(queryError.message);
+    const [listRes, countRes] = await Promise.all([
+      supabase
+        .from("notifications")
+        .select("*")
+        .eq("recipient_user_id", uid)
+        .order("created_at", { ascending: false })
+        .limit(25),
+      supabase
+        .from("notifications")
+        .select("id", { count: "exact", head: true })
+        .eq("recipient_user_id", uid)
+        .eq("is_read", false),
+    ]);
+
+    if (listRes.error) {
+      setError(formatNotificationsLoadError(listRes.error));
     } else {
+      const rows = (listRes.data || []) as NotificationRecord[];
       setError("");
-      setNotifications((data || []) as NotificationRecord[]);
+      setNotifications(rows);
+      setUnreadTotal(
+        typeof countRes.count === "number"
+          ? countRes.count
+          : rows.filter((item) => !item.is_read).length
+      );
     }
 
     setLoading(false);
@@ -81,7 +99,7 @@ export default function NotificationsBell() {
     return () => document.removeEventListener("mousedown", handleOutsideClick);
   }, []);
 
-  const unreadCount = notifications.filter((item) => !item.is_read).length;
+  const unreadCount = unreadTotal;
   const visibleItems =
     filter === "unread"
       ? notifications.filter((item) => !item.is_read)
@@ -106,6 +124,9 @@ export default function NotificationsBell() {
       return false;
     }
 
+    const wasUnread = notifications.some(
+      (item) => item.id === notificationId && !item.is_read
+    );
     setNotifications((prev) =>
       prev.map((item) =>
         item.id === notificationId
@@ -113,6 +134,9 @@ export default function NotificationsBell() {
           : item
       )
     );
+    if (wasUnread) {
+      setUnreadTotal((prev) => Math.max(0, prev - 1));
+    }
     return true;
   }
 
@@ -145,6 +169,7 @@ export default function NotificationsBell() {
         item.is_read ? item : { ...item, is_read: true, read_at: nowIso }
       )
     );
+    setUnreadTotal(0);
     setMarkingAll(false);
   }
 

@@ -148,6 +148,23 @@ begin
 end;
 $$;
 
+-- Prevent clients/users from calling create_notification_safe directly for arbitrary recipients;
+-- only internal database triggers execute this helper.
+revoke all on function public.create_notification_safe(
+  uuid,
+  text,
+  text,
+  text,
+  uuid,
+  uuid,
+  text,
+  text
+) from public, anon, authenticated;
+
+-- Ensure rejection_reason column exists before creating the approval trigger
+alter table public.approval_requests
+  add column if not exists rejection_reason text;
+
 -- 4. Trigger on approval_requests for claims and communication approvals
 create or replace function public.notify_on_approval_requests()
 returns trigger
@@ -270,7 +287,7 @@ create trigger trg_notify_on_approval_requests
 after insert or update on public.approval_requests
 for each row execute procedure public.notify_on_approval_requests();
 
--- 5. Trigger on sponsors for ownership changes, reassignment, status updates, and upcoming meetings
+-- 5. Trigger on sponsors for new sponsors, ownership changes, reassignment, outreach/response statuses, and meetings
 create or replace function public.notify_on_sponsor_changes()
 returns trigger
 language plpgsql
@@ -283,7 +300,49 @@ declare
   v_admin record;
   v_has_recent_claim_approval boolean;
   v_txid text := txid_current()::text;
+  v_initial_status text;
+  v_old_status_label text;
+  v_new_status_label text;
+  v_status_title text;
+  v_status_desc text;
+  v_target_url text;
+  v_notes_snippet text;
 begin
+  -- 0. New sponsor added / discovered
+  if tg_op = 'INSERT' then
+    v_initial_status := replace(coalesce(new.status, 'not_contacted'), '_', ' ');
+
+    if new.assigned_employee_id is not null then
+      perform public.create_notification_safe(
+        new.assigned_employee_id,
+        'New Sponsor Added: ' || new.company_name,
+        new.company_name || ' was added (' || coalesce(new.category, 'General') || ') with status "' || v_initial_status || '".',
+        'sponsor_status_changed',
+        new.id,
+        null,
+        '/employee/sponsors',
+        'new_sp_emp:' || new.id::text || ':' || v_txid || ':' || new.assigned_employee_id::text
+      );
+    end if;
+
+    for v_admin in
+      select id from public.profiles where role = 'admin'
+    loop
+      perform public.create_notification_safe(
+        v_admin.id,
+        'New Sponsor Added: ' || new.company_name,
+        'New sponsor ' || new.company_name || ' (' || coalesce(new.category, 'General') || ') added with status "' || v_initial_status || '".',
+        'sponsor_status_changed',
+        new.id,
+        null,
+        '/pipeline',
+        'new_sp_adm:' || new.id::text || ':' || v_txid || ':' || v_admin.id::text
+      );
+    end loop;
+
+    return new;
+  end if;
+
   -- A. Ownership & reassignment notifications
   if new.assigned_employee_id is distinct from old.assigned_employee_id then
     if old.assigned_employee_id is not null then
@@ -381,9 +440,10 @@ begin
     end if;
   end if;
 
-  -- B. Sponsor status & upcoming meeting notifications
-  if new.status is distinct from old.status then
-    if new.status = 'meeting_scheduled' then
+  -- B. Sponsor outreach, follow-up, response status & upcoming meeting notifications
+  if new.status is distinct from old.status
+     or coalesce(new.followup_count, 0) is distinct from coalesce(old.followup_count, 0) then
+    if new.status = 'meeting_scheduled' and new.status is distinct from old.status then
       if new.assigned_employee_id is not null then
         perform public.create_notification_safe(
           new.assigned_employee_id,
@@ -392,7 +452,7 @@ begin
           'upcoming_meeting',
           new.id,
           null,
-          '/pipeline',
+          '/calendar',
           'meeting:' || new.id::text || ':' || v_txid || ':' || new.assigned_employee_id::text
         );
       end if;
@@ -407,21 +467,49 @@ begin
           'upcoming_meeting',
           new.id,
           null,
-          '/pipeline',
+          '/calendar',
           'meeting_adm:' || new.id::text || ':' || v_txid || ':' || v_admin.id::text
         );
       end loop;
     else
+      v_old_status_label := replace(coalesce(old.status, 'not_contacted'), '_', ' ');
+      v_new_status_label := replace(coalesce(new.status, 'not_contacted'), '_', ' ');
+      v_notes_snippet := nullif(trim(coalesce(new.response_notes, '')), '');
+      v_target_url := '/pipeline';
+
+      if new.status = 'interested' then
+        v_status_title := 'Sponsor Interested: ' || new.company_name;
+        v_status_desc := new.company_name || ' is now Interested (previous status: "' || v_old_status_label || '", follow-ups sent: ' || coalesce(new.followup_count, 0)::text || '/2). Schedule a meeting on the Calendar.';
+        v_target_url := '/calendar?sponsorId=' || new.id::text;
+      elsif new.status = 'declined' then
+        v_status_title := 'Sponsor Declined: ' || new.company_name;
+        v_status_desc := new.company_name || ' declined (previous status: "' || v_old_status_label || '", follow-ups sent: ' || coalesce(new.followup_count, 0)::text || '/2).';
+      elsif new.status = 'contacted' then
+        v_status_title := 'Sponsor Contacted: ' || new.company_name;
+        v_status_desc := new.company_name || ' was contacted (previous status: "' || v_old_status_label || '").';
+      elsif new.status = 'follow_up'
+            or coalesce(new.followup_count, 0) is distinct from coalesce(old.followup_count, 0) then
+        v_status_title := 'Follow-up #' || greatest(coalesce(new.followup_count, 1), 1)::text || ': ' || new.company_name;
+        v_status_desc := new.company_name || ' status is "' || v_new_status_label || '" (was "' || v_old_status_label || '", follow-ups sent: ' || coalesce(new.followup_count, 0)::text || '/2).';
+      else
+        v_status_title := 'Sponsor Status Updated: ' || new.company_name;
+        v_status_desc := new.company_name || ' status changed from "' || v_old_status_label || '" to "' || v_new_status_label || '".';
+      end if;
+
+      if v_notes_snippet is not null then
+        v_status_desc := v_status_desc || ' Notes: ' || left(v_notes_snippet, 100);
+      end if;
+
       if new.assigned_employee_id is not null then
         perform public.create_notification_safe(
           new.assigned_employee_id,
-          'Sponsor Status Updated',
-          new.company_name || ' status changed from ' || replace(old.status, '_', ' ') || ' to ' || replace(new.status, '_', ' ') || '.',
+          v_status_title,
+          v_status_desc,
           'sponsor_status_changed',
           new.id,
           null,
-          '/pipeline',
-          'status_emp:' || new.id::text || ':' || new.status || ':' || v_txid || ':' || new.assigned_employee_id::text
+          v_target_url,
+          'status_emp:' || new.id::text || ':' || new.status || ':' || coalesce(new.followup_count, 0)::text || ':' || v_txid || ':' || new.assigned_employee_id::text
         );
       end if;
 
@@ -430,13 +518,13 @@ begin
       loop
         perform public.create_notification_safe(
           v_admin.id,
-          'Sponsor Status Updated',
-          new.company_name || ' status changed from ' || replace(old.status, '_', ' ') || ' to ' || replace(new.status, '_', ' ') || '.',
+          v_status_title,
+          v_status_desc,
           'sponsor_status_changed',
           new.id,
           null,
-          '/pipeline',
-          'status_adm:' || new.id::text || ':' || new.status || ':' || v_txid || ':' || v_admin.id::text
+          v_target_url,
+          'status_adm:' || new.id::text || ':' || new.status || ':' || coalesce(new.followup_count, 0)::text || ':' || v_txid || ':' || v_admin.id::text
         );
       end loop;
     end if;
@@ -448,7 +536,7 @@ $$;
 
 drop trigger if exists trg_notify_on_sponsor_changes on public.sponsors;
 create trigger trg_notify_on_sponsor_changes
-after update on public.sponsors
+after insert or update on public.sponsors
 for each row execute procedure public.notify_on_sponsor_changes();
 
 -- 6. RPC helper to mark all unread notifications for the current user as read
@@ -478,3 +566,6 @@ end;
 $$;
 
 grant execute on function public.mark_all_notifications_read() to authenticated;
+
+-- 7. Reload PostgREST schema cache so public.notifications is immediately available
+notify pgrst, 'reload schema';

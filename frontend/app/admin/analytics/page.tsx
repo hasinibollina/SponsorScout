@@ -530,6 +530,9 @@ export default function AdminAnalyticsPage() {
           <Link href="/pipeline" className="text-white/70 hover:text-[#D65A50]">
             Sponsor Pipeline
           </Link>
+          <Link href="/calendar" className="text-white/70 hover:text-[#D65A50]">
+            Calendar
+          </Link>
           <NotificationsBell />
           <button
             onClick={logout}

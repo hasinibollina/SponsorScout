@@ -7,7 +7,9 @@ import { supabase } from "../../lib/supabase";
 import {
   NOTIFICATION_TYPE_META,
   NotificationRecord,
+  formatNotificationsLoadError,
   resolveNotificationTarget,
+  syncUpcomingMeetingReminders,
 } from "../../lib/notifications";
 
 export default function NotificationsPage() {
@@ -51,6 +53,8 @@ export default function NotificationsPage() {
       setRole(profileData.role);
     }
 
+    await syncUpcomingMeetingReminders();
+
     const { data: rows, error: notifError } = await supabase
       .from("notifications")
       .select("*")
@@ -58,7 +62,7 @@ export default function NotificationsPage() {
       .order("created_at", { ascending: false });
 
     if (notifError) {
-      setError(notifError.message);
+      setError(formatNotificationsLoadError(notifError));
       setLoading(false);
       return;
     }

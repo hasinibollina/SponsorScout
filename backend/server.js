@@ -9,6 +9,11 @@ const {
   lookupSponsorContactWithFallback,
   verifySponsorEvidence
 } = require("./agent/sponsorgraph");
+const {
+  createUserSupabaseClient,
+  validateMeetingEligibility,
+  validateMeetingInput
+} = require("./services/meetingservice");
 
 
 const app = express();
@@ -506,6 +511,214 @@ STRICT ANTI-FABRICATION & VERIFICATION RULES:
     res.status(500).json({
       success: false,
       message: "Unable to generate the email.",
+      error: error.message
+    });
+  }
+});
+
+// Schedule a sponsor meeting (enforces interested-only eligibility and ownership)
+app.post("/api/meetings", async (req, res) => {
+  try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+      return res.status(401).json({
+        success: false,
+        message: "Authorization token is required."
+      });
+    }
+
+    const userClient = createUserSupabaseClient(authHeader);
+    const { data: authData, error: authError } = await userClient.auth.getUser();
+    if (authError || !authData.user) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid or expired user session."
+      });
+    }
+
+    const {
+      sponsorId,
+      scheduledAt,
+      meetingType,
+      meetingLocationOrLink,
+      agenda,
+      agreedFactors
+    } = req.body || {};
+
+    const inputError = validateMeetingInput({
+      sponsorId,
+      scheduledAt,
+      meetingType,
+      meetingLocationOrLink,
+      agenda,
+      agreedFactors
+    });
+
+    if (inputError) {
+      return res.status(400).json({ success: false, message: inputError });
+    }
+
+    const [{ data: profile }, { data: sponsor, error: sponsorError }] =
+      await Promise.all([
+        userClient
+          .from("profiles")
+          .select("role")
+          .eq("id", authData.user.id)
+          .single(),
+        userClient
+          .from("sponsors")
+          .select("id, company_name, status, assigned_employee_id")
+          .eq("id", sponsorId)
+          .single()
+      ]);
+
+    if (sponsorError && sponsorError.code !== "PGRST116") {
+      return res.status(400).json({
+        success: false,
+        message: sponsorError.message
+      });
+    }
+
+    const eligibility = validateMeetingEligibility(
+      sponsor,
+      authData.user.id,
+      profile?.role === "admin"
+    );
+
+    if (!eligibility.ok) {
+      return res.status(eligibility.status).json({
+        success: false,
+        message: eligibility.message
+      });
+    }
+
+    const { data: created, error: insertError } = await userClient
+      .from("meetings")
+      .insert({
+        sponsor_id: sponsor.id,
+        employee_id: sponsor.assigned_employee_id,
+        scheduled_at: new Date(scheduledAt).toISOString(),
+        meeting_type: meetingType,
+        meeting_location_or_link: meetingLocationOrLink.trim(),
+        agenda: agenda.trim(),
+        agreed_factors:
+          typeof agreedFactors === "string" && agreedFactors.trim()
+            ? agreedFactors.trim()
+            : null,
+        status: "upcoming",
+        created_by: authData.user.id
+      })
+      .select("*")
+      .single();
+
+    if (insertError) {
+      return res.status(400).json({
+        success: false,
+        message: insertError.message
+      });
+    }
+
+    return res.status(201).json({
+      success: true,
+      meeting: created
+    });
+  } catch (error) {
+    console.error("Meeting scheduling failed:", error.message);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to schedule meeting.",
+      error: error.message
+    });
+  }
+});
+
+// Update / reschedule / complete / cancel an existing meeting
+app.patch("/api/meetings/:id", async (req, res) => {
+  try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+      return res.status(401).json({
+        success: false,
+        message: "Authorization token is required."
+      });
+    }
+
+    const userClient = createUserSupabaseClient(authHeader);
+    const { data: authData, error: authError } = await userClient.auth.getUser();
+    if (authError || !authData.user) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid or expired user session."
+      });
+    }
+
+    const updates = {};
+    const {
+      scheduledAt,
+      meetingType,
+      meetingLocationOrLink,
+      agenda,
+      agreedFactors,
+      status,
+      discussionNotes,
+      outcome,
+      needsReview,
+      reviewReason
+    } = req.body || {};
+
+    if (scheduledAt !== undefined) {
+      if (Number.isNaN(new Date(scheduledAt).getTime())) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid meeting date and time."
+        });
+      }
+      updates.scheduled_at = new Date(scheduledAt).toISOString();
+    }
+    if (meetingType !== undefined) updates.meeting_type = meetingType;
+    if (meetingLocationOrLink !== undefined) {
+      updates.meeting_location_or_link = String(meetingLocationOrLink).trim();
+    }
+    if (agenda !== undefined) updates.agenda = String(agenda).trim();
+    if (agreedFactors !== undefined) {
+      updates.agreed_factors =
+        agreedFactors && String(agreedFactors).trim()
+          ? String(agreedFactors).trim()
+          : null;
+    }
+    if (status !== undefined) updates.status = status;
+    if (discussionNotes !== undefined) {
+      updates.discussion_notes = String(discussionNotes).trim() || null;
+    }
+    if (outcome !== undefined) updates.outcome = String(outcome).trim() || null;
+    if (needsReview !== undefined) updates.needs_review = Boolean(needsReview);
+    if (reviewReason !== undefined) {
+      updates.review_reason = reviewReason ? String(reviewReason).trim() : null;
+    }
+
+    const { data: updated, error: updateError } = await userClient
+      .from("meetings")
+      .update(updates)
+      .eq("id", req.params.id)
+      .select("*")
+      .single();
+
+    if (updateError) {
+      return res.status(400).json({
+        success: false,
+        message: updateError.message
+      });
+    }
+
+    return res.json({
+      success: true,
+      meeting: updated
+    });
+  } catch (error) {
+    console.error("Meeting update failed:", error.message);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to update meeting.",
       error: error.message
     });
   }

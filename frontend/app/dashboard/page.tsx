@@ -171,6 +171,12 @@ export default function DashboardPage() {
             )}
 
             <Link
+              href="/calendar"
+              className="rounded-lg border border-white/20 px-5 py-2.5 text-sm font-semibold text-white hover:border-[#B7352D]"
+            >
+              Meeting Calendar
+            </Link>
+            <Link
               href="/notifications"
               className="rounded-lg border border-white/20 px-5 py-2.5 text-sm font-semibold text-white hover:border-[#B7352D]"
             >
