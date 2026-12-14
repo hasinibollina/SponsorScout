@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import NotificationsBell from "../../components/NotificationsBell";
 import ScheduleMeetingModal from "../../components/ScheduleMeetingModal";
+import { API_URL } from "../../lib/api";
 import { supabase } from "../../lib/supabase";
 import {
   CalendarSponsor,
@@ -27,9 +28,6 @@ type ProfileRow = {
   full_name: string | null;
   role: "admin" | "employee";
 };
-
-const API_URL =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
 
 // Deterministic initial anchor prevents Next.js 16 prerender/hydration errors with new Date()
 const INITIAL_ANCHOR_DATE = new Date(Date.UTC(2026, 0, 1, 12, 0, 0));

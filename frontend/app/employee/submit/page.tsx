@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import NotificationsBell from "../../../components/NotificationsBell";
+import { API_URL } from "../../../lib/api";
 import { supabase } from "../../../lib/supabase";
 
 type Sponsor = {
@@ -58,9 +59,6 @@ type SavedEventDetails = {
   sponsorshipNeeds?: string[] | string;
   budget?: string | number;
 };
-
-const API_URL =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
 
 export default function EmployeeSubmitPage() {
   const router = useRouter();

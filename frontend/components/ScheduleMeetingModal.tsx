@@ -1,15 +1,13 @@
 "use client";
 
 import { useState } from "react";
+import { API_URL } from "../lib/api";
 import { supabase } from "../lib/supabase";
 import {
   CalendarSponsor,
   MeetingType,
   isEligibleForMeeting,
 } from "../lib/calendar";
-
-const API_URL =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
 
 export default function ScheduleMeetingModal({
   open,

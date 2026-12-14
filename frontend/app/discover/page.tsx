@@ -3,6 +3,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import { API_URL } from "../../lib/api";
 import { supabase } from "../../lib/supabase";  
 
 export default function DiscoverPage() {
@@ -69,7 +70,7 @@ async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     }
 
     const response = await fetch(
-      `${process.env.NEXT_PUBLIC_API_URL}/api/sponsors/discover`,
+      `${API_URL}/api/sponsors/discover`,
       {
         method: "POST",
         headers: {
