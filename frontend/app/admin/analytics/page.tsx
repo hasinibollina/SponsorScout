@@ -176,23 +176,29 @@ export default function AdminAnalyticsPage() {
         .order("scheduled_at", { ascending: false }),
     ]);
 
-    const errors = [
-      profilesRes.error,
-      sponsorsRes.error,
-      approvalsRes.error,
-      auditRes.error,
-    ].filter(Boolean);
+    const errors: string[] = [];
 
-    if (errors.length > 0) {
-      setError(errors[0]!.message);
-      setLoading(false);
-      return;
+    if (profilesRes.error) errors.push(`profiles: ${profilesRes.error.message}`);
+    else if (profilesRes.data) setProfiles(profilesRes.data as ProfileRow[]);
+
+    if (sponsorsRes.error) errors.push(`sponsors: ${sponsorsRes.error.message}`);
+    else if (sponsorsRes.data) setSponsors(sponsorsRes.data as SponsorRow[]);
+
+    if (approvalsRes.error) errors.push(`approval_requests: ${approvalsRes.error.message}`);
+    else if (approvalsRes.data) setApprovals(approvalsRes.data as ApprovalRow[]);
+
+    if (auditRes.error) {
+      const msg = auditRes.error.message || "Unable to read audit logs.";
+      if (msg.toLowerCase().includes("permission denied for table audit_logs")) {
+        errors.push(
+          "permission denied for table audit_logs — run supabase/migrations/202612140001_fix_audit_logs_and_analytics_permissions.sql in Supabase SQL Editor and refresh."
+        );
+      } else {
+        errors.push(`audit_logs: ${msg}`);
+      }
+    } else if (auditRes.data) {
+      setAuditLogs(auditRes.data as AuditLogRow[]);
     }
-
-    setProfiles((profilesRes.data || []) as ProfileRow[]);
-    setSponsors((sponsorsRes.data || []) as SponsorRow[]);
-    setApprovals((approvalsRes.data || []) as ApprovalRow[]);
-    setAuditLogs((auditRes.data || []) as AuditLogRow[]);
 
     if (!searchesRes.error && searchesRes.data) {
       setSearches(searchesRes.data as DiscoverySearchRow[]);
@@ -205,6 +211,10 @@ export default function AdminAnalyticsPage() {
     }
     if (!meetingsRes.error && meetingsRes.data) {
       setMeetings(meetingsRes.data as AdminMeetingRow[]);
+    }
+
+    if (errors.length > 0) {
+      setError(errors.join(" | "));
     }
 
     setLoading(false);
