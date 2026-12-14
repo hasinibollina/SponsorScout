@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import NotificationsBell from "../../../components/NotificationsBell";
+import { API_URL } from "../../../lib/api";
 import { supabase } from "../../../lib/supabase";
 
 type EvidenceItem = {
@@ -53,9 +54,6 @@ type DiscoveredSponsor = {
   sources?: string[];
   lastCheckedAt?: string;
 };
-
-const API_URL =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
 
 export default function EmployeeSponsorsPage() {
   const router = useRouter();
