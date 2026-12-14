@@ -105,51 +105,54 @@ export default function EmployeeSubmitPage() {
   const [contactStatus, setContactStatus] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [generateError, setGenerateError] = useState("");
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
+  function applySavedEventDetails(details: SavedEventDetails) {
+    setEventName((prev) => prev || details.eventName || "");
+    setEventDescription(
+      (prev) => prev || details.description || details.eventDescription || ""
+    );
+    setEventCategory((prev) => prev || details.category || "");
+    setEventLocation(
+      (prev) => prev || details.location || details.eventLocation || ""
+    );
+    setAudienceType((prev) => prev || details.audienceType || "");
+    setAudienceSize((prev) =>
+      prev ||
+      (details.audienceSize !== undefined ? String(details.audienceSize) : "")
+    );
+    setSponsorshipNeeds((prev) =>
+      prev ||
+      (Array.isArray(details.sponsorshipNeeds)
+        ? details.sponsorshipNeeds.join(", ")
+        : details.sponsorshipNeeds || "")
+    );
+    setBudget((prev) =>
+      prev || (details.budget !== undefined ? String(details.budget) : "")
+    );
+  }
+
   // Load the event details saved on the Discover page.
   useEffect(() => {
-    try {
-      const savedDetails =
-        sessionStorage.getItem("eventDetails") ||
-        localStorage.getItem("eventDetails");
+    const timer = setTimeout(() => {
+      try {
+        const savedDetails =
+          sessionStorage.getItem("eventDetails") ||
+          localStorage.getItem("eventDetails");
 
-      if (!savedDetails) {
-        return;
+        if (!savedDetails) {
+          return;
+        }
+
+        const details: SavedEventDetails = JSON.parse(savedDetails);
+        applySavedEventDetails(details);
+      } catch (err) {
+        console.error("Could not load saved event details:", err);
       }
-
-      const details: SavedEventDetails = JSON.parse(savedDetails);
-
-      setEventName(details.eventName || "");
-      setEventDescription(
-        details.description || details.eventDescription || ""
-      );
-      setEventCategory(details.category || "");
-      setEventLocation(
-        details.location || details.eventLocation || ""
-      );
-      setAudienceType(details.audienceType || "");
-      setAudienceSize(
-        details.audienceSize !== undefined
-          ? String(details.audienceSize)
-          : ""
-      );
-
-      setSponsorshipNeeds(
-        Array.isArray(details.sponsorshipNeeds)
-          ? details.sponsorshipNeeds.join(", ")
-          : details.sponsorshipNeeds || ""
-      );
-
-      setBudget(
-        details.budget !== undefined
-          ? String(details.budget)
-          : ""
-      );
-    } catch (err) {
-      console.error("Could not load saved event details:", err);
-    }
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
   function getCachedDiscoveryContact(companyName: string) {
@@ -208,6 +211,7 @@ export default function EmployeeSubmitPage() {
         verificationStatus?: string | null;
         website?: string | null;
         contactMatchType?: string | null;
+        contactProvider?: string | null;
       };
 
       const nextName =
@@ -258,8 +262,8 @@ export default function EmployeeSubmitPage() {
 
       setContactStatus(
         nextEmail
-          ? `Contact prefilled via Hunter (${found.contactMatchType || "Verified match"}).`
-          : "No email found via Hunter."
+          ? `Contact prefilled via ${found.contactProvider || "Hunter"}: ${nextEmail} (${found.contactMatchType || "Verified match"}).`
+          : "No email found via Hunter or Tavily."
       );
 
       return {
@@ -284,17 +288,22 @@ export default function EmployeeSubmitPage() {
   async function applySponsorSelection(
     sponsor: Sponsor,
     activeUserId: string,
-    allRequests: Request[] = requests
+    allRequests: Request[] = requests,
+    fallbackDiscoveryContact: Record<string, unknown> | null = null,
+    fallbackEventName = ""
   ) {
     setSelectedSponsor(sponsor.id);
     setMessage("");
+    setGenerateError("");
     setResearchSources([]);
     setVerifiedFactsUsed([]);
     setContactStatus("");
     setResponseStatus(sponsor.status || "not_contacted");
     setResponseNotes(sponsor.response_notes || "");
 
-    const cached = getCachedDiscoveryContact(sponsor.company_name);
+    const cached =
+      getCachedDiscoveryContact(sponsor.company_name) ||
+      fallbackDiscoveryContact;
 
     const initialName = sponsor.contact_name || cached?.contactName || "";
     const initialEmail = sponsor.contact_email || cached?.contactEmail || "";
@@ -319,7 +328,7 @@ export default function EmployeeSubmitPage() {
     const savedDetailsRaw =
       sessionStorage.getItem("eventDetails") ||
       localStorage.getItem("eventDetails");
-    let loadedEventName = eventName;
+    let loadedEventName = eventName || fallbackEventName;
     if (!loadedEventName && savedDetailsRaw) {
       try {
         loadedEventName = JSON.parse(savedDetailsRaw).eventName || "";
@@ -425,7 +434,12 @@ export default function EmployeeSubmitPage() {
       setDailyStats(statsData as DailyStats);
     }
 
-    setLoading(false);
+    const { data: discoveryRows } = await supabase
+      .from("discovery_searches")
+      .select("id, event_details, sponsor_results, created_at")
+      .eq("employee_id", user.id)
+      .order("created_at", { ascending: false })
+      .limit(15);
 
     const requestedSponsorId = new URLSearchParams(window.location.search).get(
       "sponsorId"
@@ -434,13 +448,60 @@ export default function EmployeeSubmitPage() {
       loadedSponsors.find((item) => item.id === requestedSponsorId) ||
       (loadedSponsors.length === 1 ? loadedSponsors[0] : null);
 
+    let matchedDiscoveryContact: Record<string, unknown> | null = null;
+    let matchedEventDetails: SavedEventDetails | null = null;
+
+    if (Array.isArray(discoveryRows) && discoveryRows.length > 0) {
+      if (initialSponsor) {
+        const targetName = initialSponsor.company_name.trim().toLowerCase();
+        for (const row of discoveryRows) {
+          const list = Array.isArray(row.sponsor_results)
+            ? (row.sponsor_results as Array<Record<string, unknown>>)
+            : [];
+          const hit = list.find(
+            (item) =>
+              typeof item?.companyName === "string" &&
+              item.companyName.trim().toLowerCase() === targetName
+          );
+          if (hit) {
+            matchedDiscoveryContact = hit;
+            if (row.event_details && typeof row.event_details === "object") {
+              matchedEventDetails = row.event_details as SavedEventDetails;
+            }
+            break;
+          }
+        }
+      }
+
+      if (!matchedEventDetails && discoveryRows[0]?.event_details) {
+        matchedEventDetails = discoveryRows[0]
+          .event_details as SavedEventDetails;
+      }
+
+      if (matchedEventDetails) {
+        applySavedEventDetails(matchedEventDetails);
+      }
+    }
+
+    setLoading(false);
+
     if (initialSponsor) {
-      await applySponsorSelection(initialSponsor, user.id, loadedRequests);
+      await applySponsorSelection(
+        initialSponsor,
+        user.id,
+        loadedRequests,
+        matchedDiscoveryContact,
+        matchedEventDetails?.eventName || ""
+      );
     }
   }
 
   useEffect(() => {
-    loadData();
+    const timer = setTimeout(() => {
+      void loadData();
+    }, 0);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function handleSponsorChange(sponsorId: string) {
@@ -500,6 +561,7 @@ export default function EmployeeSubmitPage() {
 
   async function generateEmail() {
     setError("");
+    setGenerateError("");
     setSuccess("");
     setResearchSources([]);
 
@@ -508,35 +570,41 @@ export default function EmployeeSubmitPage() {
     );
 
     if (!sponsor) {
-      setError("Please select an assigned sponsor first.");
+      const msg = "Please select an assigned sponsor first.";
+      setError(msg);
+      setGenerateError(msg);
       return;
     }
 
     if (hasPendingOutreach) {
-      setError(
-        "An outreach draft for this sponsor is already pending Admin approval."
-      );
+      const msg =
+        "An outreach draft for this sponsor is already pending Admin approval.";
+      setError(msg);
+      setGenerateError(msg);
       return;
     }
 
     if (maxFollowUpsReached) {
-      setError(
-        "Maximum of 2 follow-ups has already been reached for this sponsor."
-      );
+      const msg =
+        "Maximum of 2 follow-ups has already been reached for this sponsor.";
+      setError(msg);
+      setGenerateError(msg);
       return;
     }
 
     if (isSponsorDeclined) {
-      setError(
-        "This sponsor has declined. No further follow-ups can be sent."
-      );
+      const msg =
+        "This sponsor has declined. No further follow-ups can be sent.";
+      setError(msg);
+      setGenerateError(msg);
       return;
     }
 
     if (!eventName.trim() || !eventDescription.trim()) {
-      setError(
-        "Please provide the event name and description before generating the email."
-      );
+      const msg =
+        "Please enter Event name and Describe your event above before generating the email.";
+      setError(msg);
+      setGenerateError(msg);
       return;
     }
 
@@ -639,11 +707,12 @@ export default function EmployeeSubmitPage() {
           : "AI email generated using prefilled sponsor contact details! Review any verification flags before submitting for Admin approval."
       );
     } catch (err) {
-      setError(
+      const msg =
         err instanceof Error
           ? err.message
-          : "Something went wrong while generating the email."
-      );
+          : "Something went wrong while generating the email.";
+      setError(msg);
+      setGenerateError(msg);
     } finally {
       setGenerating(false);
     }
@@ -1140,6 +1209,12 @@ export default function EmployeeSubmitPage() {
                   Tavily researches the company. Gemini writes only from verified
                   research and flags any unverified details.
                 </p>
+
+                {generateError && (
+                  <p className="mt-3 rounded-md border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+                    {generateError}
+                  </p>
+                )}
               </div>
 
               {verifiedFactsUsed.length > 0 && (
