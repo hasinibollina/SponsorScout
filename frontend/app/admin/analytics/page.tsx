@@ -12,6 +12,23 @@ import {
   isInProgressStatus,
   mapSponsorToPipelineStage,
 } from "../../../lib/pipeline";
+import {
+  AdminEmailRow,
+  AdminMeetingRow,
+  AdminSearchRow,
+  buildCampaignVolumeRows,
+  buildDealFunnel,
+  buildGrowthSeries,
+  buildIndustryBreakdown,
+  buildOperationsSeries,
+} from "../../../lib/adminAnalytics";
+import {
+  CampaignVolumeTable,
+  DealFunnelPanel,
+  GrowthTrendChart,
+  IndustryConversionTable,
+  OutreachMeetingsChart,
+} from "../../../components/AdminAnalyticsPanels";
 
 type ProfileRow = {
   id: string;
@@ -42,12 +59,7 @@ type ApprovalRow = {
   reviewed_at: string | null;
 };
 
-type DiscoverySearchRow = {
-  id: string;
-  employee_id: string;
-  sponsor_results: unknown[];
-  created_at: string;
-};
+type DiscoverySearchRow = AdminSearchRow;
 
 type ShortlistRow = {
   id: string;
@@ -71,12 +83,16 @@ type DatePreset = "all" | "today" | "7d" | "30d" | "custom";
 export default function AdminAnalyticsPage() {
   const router = useRouter();
 
+  const [adminName, setAdminName] = useState("Admin");
   const [profiles, setProfiles] = useState<ProfileRow[]>([]);
   const [sponsors, setSponsors] = useState<SponsorRow[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRow[]>([]);
   const [searches, setSearches] = useState<DiscoverySearchRow[]>([]);
   const [shortlists, setShortlists] = useState<ShortlistRow[]>([]);
+  const [emails, setEmails] = useState<AdminEmailRow[]>([]);
+  const [meetings, setMeetings] = useState<AdminMeetingRow[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>([]);
+  const [clientNowMs, setClientNowMs] = useState<number>(0);
 
   const [datePreset, setDatePreset] = useState<DatePreset>("all");
   const [customFrom, setCustomFrom] = useState("");
@@ -101,7 +117,7 @@ export default function AdminAnalyticsPage() {
 
     const { data: myProfile, error: profileCheckError } = await supabase
       .from("profiles")
-      .select("role")
+      .select("full_name, role")
       .eq("id", authData.user.id)
       .single();
 
@@ -110,6 +126,8 @@ export default function AdminAnalyticsPage() {
       return;
     }
 
+    setAdminName(myProfile.full_name || "Admin");
+
     const [
       profilesRes,
       sponsorsRes,
@@ -117,6 +135,8 @@ export default function AdminAnalyticsPage() {
       auditRes,
       searchesRes,
       shortlistsRes,
+      emailsRes,
+      meetingsRes,
     ] = await Promise.all([
       supabase
         .from("profiles")
@@ -139,12 +159,20 @@ export default function AdminAnalyticsPage() {
         .limit(40),
       supabase
         .from("discovery_searches")
-        .select("id, employee_id, sponsor_results, created_at")
+        .select("id, employee_id, event_details, sponsor_results, created_at")
         .order("created_at", { ascending: false }),
       supabase
         .from("discovery_shortlists")
         .select("id, employee_id, discovery_id, company_name, created_at")
         .order("created_at", { ascending: false }),
+      supabase
+        .from("email_history")
+        .select("id, sponsor_id, direction, sent_at")
+        .order("sent_at", { ascending: false }),
+      supabase
+        .from("meetings")
+        .select("id, sponsor_id, employee_id, status, scheduled_at, created_at")
+        .order("scheduled_at", { ascending: false }),
     ]);
 
     const errors = [
@@ -171,6 +199,12 @@ export default function AdminAnalyticsPage() {
     if (!shortlistsRes.error && shortlistsRes.data) {
       setShortlists(shortlistsRes.data as ShortlistRow[]);
     }
+    if (!emailsRes.error && emailsRes.data) {
+      setEmails(emailsRes.data as AdminEmailRow[]);
+    }
+    if (!meetingsRes.error && meetingsRes.data) {
+      setMeetings(meetingsRes.data as AdminMeetingRow[]);
+    }
 
     setLoading(false);
   }, [router]);
@@ -183,13 +217,15 @@ export default function AdminAnalyticsPage() {
 
   useEffect(() => {
     const timer = setTimeout(() => {
+      setClientNowMs(Date.now());
       void fetchAnalyticsData();
     }, 0);
     return () => clearTimeout(timer);
   }, [fetchAnalyticsData]);
 
   const dateBounds = useMemo(() => {
-    const now = new Date();
+    const baseMs = clientNowMs > 0 ? clientNowMs : Date.UTC(2026, 0, 1);
+    const now = new Date(baseMs);
     let start: Date | null = null;
     let end: Date | null = null;
 
@@ -205,7 +241,7 @@ export default function AdminAnalyticsPage() {
     }
 
     return { start, end };
-  }, [datePreset, customFrom, customTo]);
+  }, [datePreset, customFrom, customTo, clientNowMs]);
 
   const isWithinDateRange = useCallback(
     (isoDate: string | null | undefined) => {
@@ -497,6 +533,61 @@ export default function AdminAnalyticsPage() {
   const totalClaims =
     kpis.approvedClaims + kpis.rejectedClaims + kpis.pendingClaims;
 
+  const filteredSponsorIds = useMemo(
+    () => new Set(filteredSponsors.map((s) => s.id)),
+    [filteredSponsors]
+  );
+
+  const filteredEmails = useMemo(
+    () =>
+      emails.filter(
+        (e) =>
+          isWithinDateRange(e.sent_at) &&
+          (employeeFilter === "all" && stageFilter === "all"
+            ? true
+            : filteredSponsorIds.has(e.sponsor_id))
+      ),
+    [emails, isWithinDateRange, employeeFilter, stageFilter, filteredSponsorIds]
+  );
+
+  const filteredMeetings = useMemo(
+    () =>
+      meetings.filter(
+        (m) =>
+          isWithinDateRange(m.scheduled_at) &&
+          (employeeFilter === "all" || employeeFilter === "unassigned"
+            ? stageFilter === "all" || filteredSponsorIds.has(m.sponsor_id)
+            : m.employee_id === employeeFilter &&
+              (stageFilter === "all" || filteredSponsorIds.has(m.sponsor_id)))
+      ),
+    [meetings, isWithinDateRange, employeeFilter, stageFilter, filteredSponsorIds]
+  );
+
+  const growthSeries = useMemo(
+    () => buildGrowthSeries(profiles, filteredSponsors, clientNowMs),
+    [profiles, filteredSponsors, clientNowMs]
+  );
+
+  const operationsSeries = useMemo(
+    () => buildOperationsSeries(filteredEmails, filteredMeetings, clientNowMs),
+    [filteredEmails, filteredMeetings, clientNowMs]
+  );
+
+  const dealFunnel = useMemo(
+    () => buildDealFunnel(filteredSponsors),
+    [filteredSponsors]
+  );
+
+  const industryRows = useMemo(
+    () => buildIndustryBreakdown(filteredSponsors),
+    [filteredSponsors]
+  );
+
+  const campaignVolumeRows = useMemo(
+    () => buildCampaignVolumeRows(filteredSearches, sponsors, profileMap),
+    [filteredSearches, sponsors, profileMap]
+  );
+
   async function logout() {
     await supabase.auth.signOut();
     router.replace("/login");
@@ -511,58 +602,146 @@ export default function AdminAnalyticsPage() {
   }
 
   return (
-    <main className="min-h-screen bg-[#111] text-white">
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 px-6 py-5 md:px-12">
-        <Link href="/dashboard" className="text-2xl font-bold">
-          Sponsor<span className="text-[#B7352D]">Scout</span>
-        </Link>
+    <main className="flex min-h-screen bg-[#111] text-white">
+      {/* Admin Console Navigation Sidebar */}
+      <aside className="hidden w-64 shrink-0 flex-col justify-between border-r border-white/10 bg-[#141414] p-5 lg:flex">
+        <div>
+          <Link href="/dashboard" className="flex items-center gap-2 text-2xl font-bold">
+            <span>
+              Sponsor<span className="text-[#B7352D]">Scout</span>
+            </span>
+          </Link>
+          <span className="mt-2 inline-block rounded border border-[#B7352D]/40 bg-[#B7352D]/15 px-2.5 py-0.5 text-[10px] font-semibold tracking-widest text-[#E15A50]">
+            ADMIN CONSOLE
+          </span>
 
-        <nav className="flex flex-wrap items-center gap-4 text-sm">
-          <Link href="/dashboard" className="text-white/70 hover:text-[#D65A50]">
-            Dashboard
-          </Link>
-          <Link
-            href="/admin/approvals"
-            className="text-white/70 hover:text-[#D65A50]"
-          >
-            Admin Approvals
-          </Link>
-          <Link href="/pipeline" className="text-white/70 hover:text-[#D65A50]">
-            Sponsor Pipeline
-          </Link>
-          <NotificationsBell />
+          <nav className="mt-8 space-y-1.5 text-sm">
+            <Link
+              href="/dashboard"
+              className="flex items-center justify-between rounded-lg px-3.5 py-2.5 text-white/70 transition hover:bg-white/5 hover:text-white"
+            >
+              <span>Overview</span>
+            </Link>
+            <Link
+              href="/admin/analytics"
+              className="flex items-center justify-between rounded-lg border border-[#B7352D]/40 bg-[#B7352D]/15 px-3.5 py-2.5 font-semibold text-white"
+            >
+              <span>Platform Analytics</span>
+              <span className="h-1.5 w-1.5 rounded-full bg-[#E15A50]" />
+            </Link>
+            <Link
+              href="/admin/approvals"
+              className="flex items-center justify-between rounded-lg px-3.5 py-2.5 text-white/70 transition hover:bg-white/5 hover:text-white"
+            >
+              <span>Pending Approvals</span>
+              {kpis.pendingClaims > 0 && (
+                <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                  {kpis.pendingClaims}
+                </span>
+              )}
+            </Link>
+            <Link
+              href="/pipeline"
+              className="flex items-center justify-between rounded-lg px-3.5 py-2.5 text-white/70 transition hover:bg-white/5 hover:text-white"
+            >
+              <span>Sponsor Pipeline</span>
+            </Link>
+            <Link
+              href="/calendar"
+              className="flex items-center justify-between rounded-lg px-3.5 py-2.5 text-white/70 transition hover:bg-white/5 hover:text-white"
+            >
+              <span>Meeting Calendar</span>
+            </Link>
+            <Link
+              href="/notifications"
+              className="flex items-center justify-between rounded-lg px-3.5 py-2.5 text-white/70 transition hover:bg-white/5 hover:text-white"
+            >
+              <span>Notifications</span>
+            </Link>
+            <Link
+              href="/discover"
+              className="flex items-center justify-between rounded-lg px-3.5 py-2.5 text-white/70 transition hover:bg-white/5 hover:text-white"
+            >
+              <span>Discover Sponsors</span>
+            </Link>
+          </nav>
+        </div>
+
+        <div className="rounded-xl border border-white/10 bg-[#181818] p-4 text-xs">
+          <p className="font-semibold text-white">Control Plane</p>
+          <p className="mt-1 text-white/50">
+            RLS &amp; Audit Tracking Active
+          </p>
           <button
+            type="button"
             onClick={logout}
-            className="rounded-lg border border-white/20 px-4 py-2 hover:bg-white/10"
+            className="mt-3 w-full rounded-lg border border-white/15 py-1.5 text-xs text-white/80 hover:border-[#B7352D]"
           >
             Log out
           </button>
-        </nav>
-      </header>
+        </div>
+      </aside>
 
-      <section className="mx-auto max-w-7xl px-6 py-10">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <p className="text-xs font-semibold tracking-widest text-[#E15A50]">
-              ADMIN ANALYTICS
-            </p>
-            <h1 className="mt-2 text-3xl font-bold md:text-4xl">
-              Sponsorship Performance &amp; Operations
-            </h1>
-            <p className="mt-2 text-sm text-gray-400">
-              Live database analytics across employees, sponsor discovery,
-              claims, pipeline progression, and audit activity.
-            </p>
+      <div className="min-w-0 flex-1">
+        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 bg-[#141414]/80 px-6 py-4 backdrop-blur-md md:px-10">
+          <div className="flex flex-wrap items-center gap-3">
+            <Link href="/dashboard" className="text-xl font-bold lg:hidden">
+              Sponsor<span className="text-[#B7352D]">Scout</span>
+            </Link>
+            <span className="text-[11px] font-semibold tracking-widest text-white/50">
+              PLATFORM ADMINISTRATION
+            </span>
+            <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+              LIVE DATABASE
+            </span>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void loadAnalytics()}
-            className="rounded-lg border border-[#B7352D] px-4 py-2 text-sm font-semibold hover:bg-[#B7352D]"
-          >
-            Refresh Data
-          </button>
-        </div>
+          <nav className="flex flex-wrap items-center gap-3 text-xs">
+            <Link
+              href="/dashboard"
+              className="rounded-lg border border-white/15 px-3 py-1.5 text-white/80 hover:border-[#B7352D]"
+            >
+              Workspace View
+            </Link>
+            <NotificationsBell />
+            <div className="flex items-center gap-2 rounded-full border border-white/15 bg-[#181818] px-3 py-1.5">
+              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#B7352D] text-[11px] font-bold">
+                {adminName.slice(0, 1).toUpperCase()}
+              </span>
+              <span className="font-medium text-white">{adminName}</span>
+              <span className="rounded bg-[#B7352D]/25 px-1.5 py-0.5 text-[10px] font-semibold text-[#E15A50]">
+                ADMIN
+              </span>
+            </div>
+            <button
+              onClick={logout}
+              className="rounded-lg border border-white/20 px-3 py-1.5 hover:bg-white/10 lg:hidden"
+            >
+              Log out
+            </button>
+          </nav>
+        </header>
+
+        <section className="mx-auto max-w-7xl px-6 py-8 md:px-10">
+          <div className="flex flex-wrap items-end justify-between gap-4">
+            <div>
+              <h1 className="text-3xl font-bold md:text-4xl">
+                Platform Analytics
+              </h1>
+              <p className="mt-1.5 text-sm text-gray-400">
+                Aggregated sponsor growth, outreach telemetry, conversion funnel,
+                industry response rates, and campaign performance.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void loadAnalytics()}
+              className="rounded-lg border border-[#B7352D] px-4 py-2 text-sm font-semibold hover:bg-[#B7352D]"
+            >
+              Refresh Data
+            </button>
+          </div>
 
         {error && (
           <div className="mt-6 rounded-lg border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-300">
@@ -714,6 +893,21 @@ export default function AdminAnalyticsPage() {
             subtitle="Confirmed sponsorship deals"
             accent="text-green-400"
           />
+        </div>
+
+        {/* Growth Trajectory, Outreach Telemetry & Deal Funnel */}
+        <div className="mt-8 space-y-6">
+          <GrowthTrendChart data={growthSeries} />
+
+          <div className="grid gap-6 lg:grid-cols-2">
+            <OutreachMeetingsChart data={operationsSeries} />
+            <DealFunnelPanel steps={dealFunnel} />
+          </div>
+
+          <div className="grid gap-6 lg:grid-cols-2">
+            <IndustryConversionTable rows={industryRows} />
+            <CampaignVolumeTable rows={campaignVolumeRows} />
+          </div>
         </div>
 
         {/* Charts Section */}
@@ -973,6 +1167,7 @@ export default function AdminAnalyticsPage() {
           )}
         </div>
       </section>
+      </div>
     </main>
   );
 }

@@ -297,6 +297,12 @@ export default function AdminApprovalsPage() {
           >
             Sponsor Pipeline
           </Link>
+          <Link
+            href="/calendar"
+            className="text-white/75 hover:text-[#E15A50]"
+          >
+            Calendar
+          </Link>
           <NotificationsBell />
           <button
             onClick={logout}
