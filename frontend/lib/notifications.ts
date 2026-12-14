@@ -126,9 +126,8 @@ export function formatNotificationsLoadError(error: {
 }
 
 export async function syncUpcomingMeetingReminders(): Promise<void> {
-  try {
-    await supabase.rpc("sync_upcoming_meeting_reminders");
-  } catch {
-    // Migration 202612110001 may not be applied yet; ignore safely
-  }
+  await Promise.allSettled([
+    supabase.rpc("sync_activity_notifications"),
+    supabase.rpc("sync_upcoming_meeting_reminders"),
+  ]);
 }

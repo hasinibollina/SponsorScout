@@ -161,9 +161,13 @@ revoke all on function public.create_notification_safe(
   text
 ) from public, anon, authenticated;
 
--- Ensure rejection_reason column exists before creating the approval trigger
+-- Ensure referenced columns exist before creating triggers (safe if earlier migrations were skipped)
 alter table public.approval_requests
   add column if not exists rejection_reason text;
+
+alter table public.sponsors
+  add column if not exists followup_count integer not null default 0,
+  add column if not exists response_notes text;
 
 -- 4. Trigger on approval_requests for claims and communication approvals
 create or replace function public.notify_on_approval_requests()
@@ -567,5 +571,274 @@ $$;
 
 grant execute on function public.mark_all_notifications_read() to authenticated;
 
--- 7. Reload PostgREST schema cache so public.notifications is immediately available
+-- 7. Sync & backfill notifications for existing sponsors, claims, and outreach approvals
+create or replace function public.sync_activity_notifications()
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_user_id uuid := (select auth.uid());
+  v_is_admin boolean := public.is_admin();
+  v_req record;
+  v_sp record;
+  v_count integer := 0;
+begin
+  if v_user_id is null then
+    return 0;
+  end if;
+
+  -- A. Admin view: pending claims & outreach requests + sponsor statuses
+  if v_is_admin then
+    for v_req in
+      select
+        ar.id,
+        ar.sponsor_id,
+        ar.action_type,
+        ar.subject,
+        s.company_name,
+        coalesce(nullif(trim(p.full_name), ''), 'An employee') as requester_name
+      from public.approval_requests ar
+      join public.sponsors s on s.id = ar.sponsor_id
+      left join public.profiles p on p.id = ar.requested_by
+      where ar.status = 'pending'
+    loop
+      if v_req.action_type = 'sponsor_claim' then
+        perform public.create_notification_safe(
+          v_user_id,
+          'New Sponsor Claim Request',
+          v_req.requester_name || ' requested ownership of ' || coalesce(v_req.company_name, 'Sponsor') || '.',
+          'sponsor_claim_requested',
+          v_req.sponsor_id,
+          v_req.id,
+          '/admin/approvals',
+          'claim_req:' || v_req.id::text || ':' || v_user_id::text
+        );
+      elsif v_req.action_type in ('initial_email', 'follow_up', 'follow_up_1', 'follow_up_2') then
+        perform public.create_notification_safe(
+          v_user_id,
+          'New Communication Draft Pending',
+          v_req.requester_name || ' submitted an outreach draft for ' || coalesce(v_req.company_name, 'Sponsor') || '.',
+          'communication_requested',
+          v_req.sponsor_id,
+          v_req.id,
+          '/admin/approvals',
+          'comm_req:' || v_req.id::text || ':' || v_user_id::text
+        );
+      end if;
+      v_count := v_count + 1;
+    end loop;
+
+    for v_sp in
+      select id, company_name, category, status, followup_count
+      from public.sponsors
+      order by updated_at desc
+      limit 50
+    loop
+      perform public.create_notification_safe(
+        v_user_id,
+        case
+          when v_sp.status = 'interested' then 'Sponsor Interested: ' || v_sp.company_name
+          when v_sp.status = 'declined' then 'Sponsor Declined: ' || v_sp.company_name
+          when v_sp.status = 'contacted' then 'Sponsor Contacted: ' || v_sp.company_name
+          when v_sp.status = 'follow_up' then 'Follow-up Active: ' || v_sp.company_name
+          else 'Sponsor in Pipeline: ' || v_sp.company_name
+        end,
+        v_sp.company_name || ' (' || coalesce(v_sp.category, 'General') || ') current status: "' || replace(coalesce(v_sp.status, 'not_contacted'), '_', ' ') || '".',
+        'sponsor_status_changed',
+        v_sp.id,
+        null,
+        case when v_sp.status = 'interested' then '/calendar?sponsorId=' || v_sp.id::text else '/pipeline' end,
+        'sync_sp_adm:' || v_sp.id::text || ':' || coalesce(v_sp.status, 'not_contacted') || ':' || v_user_id::text
+      );
+      v_count := v_count + 1;
+    end loop;
+  end if;
+
+  -- B. Employee/User view: decisions on own requests & own assigned sponsors
+  for v_req in
+    select
+      ar.id,
+      ar.sponsor_id,
+      ar.action_type,
+      ar.status,
+      ar.subject,
+      ar.rejection_reason,
+      s.company_name
+    from public.approval_requests ar
+    join public.sponsors s on s.id = ar.sponsor_id
+    where ar.requested_by = v_user_id
+      and ar.status in ('approved', 'rejected')
+  loop
+    if v_req.action_type = 'sponsor_claim' then
+      perform public.create_notification_safe(
+        v_user_id,
+        case when v_req.status = 'approved' then 'Sponsor Claim Approved' else 'Sponsor Claim Rejected' end,
+        'Your ownership request for ' || coalesce(v_req.company_name, 'Sponsor') || ' was ' || v_req.status || '.',
+        case when v_req.status = 'approved' then 'sponsor_claim_approved' else 'sponsor_claim_rejected' end,
+        v_req.sponsor_id,
+        v_req.id,
+        '/employee/sponsors',
+        'claim_rev:' || v_req.id::text || ':' || v_req.status
+      );
+    elsif v_req.action_type in ('initial_email', 'follow_up', 'follow_up_1', 'follow_up_2') then
+      perform public.create_notification_safe(
+        v_user_id,
+        case when v_req.status = 'approved' then 'Communication Approved' else 'Communication Rejected' end,
+        'Your outreach draft for ' || coalesce(v_req.company_name, 'Sponsor') || ' was ' || v_req.status || '.',
+        case when v_req.status = 'approved' then 'communication_approved' else 'communication_rejected' end,
+        v_req.sponsor_id,
+        v_req.id,
+        '/employee/submit?sponsorId=' || v_req.sponsor_id::text,
+        'comm_rev:' || v_req.id::text || ':' || v_req.status
+      );
+    end if;
+    v_count := v_count + 1;
+  end loop;
+
+  for v_sp in
+    select id, company_name, category, status
+    from public.sponsors
+    where assigned_employee_id = v_user_id
+    order by updated_at desc
+    limit 50
+  loop
+    perform public.create_notification_safe(
+      v_user_id,
+      case
+        when v_sp.status = 'interested' then 'Sponsor Interested: ' || v_sp.company_name
+        when v_sp.status = 'declined' then 'Sponsor Declined: ' || v_sp.company_name
+        when v_sp.status = 'contacted' then 'Sponsor Contacted: ' || v_sp.company_name
+        else 'Assigned Sponsor: ' || v_sp.company_name
+      end,
+      v_sp.company_name || ' current status: "' || replace(coalesce(v_sp.status, 'not_contacted'), '_', ' ') || '".',
+      'sponsor_status_changed',
+      v_sp.id,
+      null,
+      case when v_sp.status = 'interested' then '/calendar?sponsorId=' || v_sp.id::text else '/employee/sponsors' end,
+      'sync_sp_emp:' || v_sp.id::text || ':' || coalesce(v_sp.status, 'not_contacted') || ':' || v_user_id::text
+    );
+    v_count := v_count + 1;
+  end loop;
+
+  return v_count;
+end;
+$$;
+
+grant execute on function public.sync_activity_notifications() to authenticated;
+
+-- 8. One-time idempotent backfill for pre-existing database rows when migration runs
+do $$
+declare
+  v_admin record;
+  v_req record;
+  v_sp record;
+begin
+  for v_req in
+    select
+      ar.id,
+      ar.sponsor_id,
+      ar.requested_by,
+      ar.action_type,
+      ar.status,
+      s.company_name,
+      coalesce(nullif(trim(p.full_name), ''), 'An employee') as requester_name
+    from public.approval_requests ar
+    join public.sponsors s on s.id = ar.sponsor_id
+    left join public.profiles p on p.id = ar.requested_by
+  loop
+    if v_req.status = 'pending' then
+      for v_admin in select id from public.profiles where role = 'admin' loop
+        if v_req.action_type = 'sponsor_claim' then
+          perform public.create_notification_safe(
+            v_admin.id,
+            'New Sponsor Claim Request',
+            v_req.requester_name || ' requested ownership of ' || coalesce(v_req.company_name, 'Sponsor') || '.',
+            'sponsor_claim_requested',
+            v_req.sponsor_id,
+            v_req.id,
+            '/admin/approvals',
+            'claim_req:' || v_req.id::text || ':' || v_admin.id::text
+          );
+        elsif v_req.action_type in ('initial_email', 'follow_up', 'follow_up_1', 'follow_up_2') then
+          perform public.create_notification_safe(
+            v_admin.id,
+            'New Communication Draft Pending',
+            v_req.requester_name || ' submitted an outreach draft for ' || coalesce(v_req.company_name, 'Sponsor') || '.',
+            'communication_requested',
+            v_req.sponsor_id,
+            v_req.id,
+            '/admin/approvals',
+            'comm_req:' || v_req.id::text || ':' || v_admin.id::text
+          );
+        end if;
+      end loop;
+    elsif v_req.status in ('approved', 'rejected') then
+      if v_req.action_type = 'sponsor_claim' then
+        perform public.create_notification_safe(
+          v_req.requested_by,
+          case when v_req.status = 'approved' then 'Sponsor Claim Approved' else 'Sponsor Claim Rejected' end,
+          'Your ownership request for ' || coalesce(v_req.company_name, 'Sponsor') || ' was ' || v_req.status || '.',
+          case when v_req.status = 'approved' then 'sponsor_claim_approved' else 'sponsor_claim_rejected' end,
+          v_req.sponsor_id,
+          v_req.id,
+          '/employee/sponsors',
+          'claim_rev:' || v_req.id::text || ':' || v_req.status
+        );
+      elsif v_req.action_type in ('initial_email', 'follow_up', 'follow_up_1', 'follow_up_2') then
+        perform public.create_notification_safe(
+          v_req.requested_by,
+          case when v_req.status = 'approved' then 'Communication Approved' else 'Communication Rejected' end,
+          'Your outreach draft for ' || coalesce(v_req.company_name, 'Sponsor') || ' was ' || v_req.status || '.',
+          case when v_req.status = 'approved' then 'communication_approved' else 'communication_rejected' end,
+          v_req.sponsor_id,
+          v_req.id,
+          '/employee/submit?sponsorId=' || v_req.sponsor_id::text,
+          'comm_rev:' || v_req.id::text || ':' || v_req.status
+        );
+      end if;
+    end if;
+  end loop;
+
+  for v_sp in
+    select id, company_name, category, status, assigned_employee_id
+    from public.sponsors
+    order by updated_at desc
+    limit 50
+  loop
+    for v_admin in select id from public.profiles where role = 'admin' loop
+      perform public.create_notification_safe(
+        v_admin.id,
+        case
+          when v_sp.status = 'interested' then 'Sponsor Interested: ' || v_sp.company_name
+          when v_sp.status = 'declined' then 'Sponsor Declined: ' || v_sp.company_name
+          when v_sp.status = 'contacted' then 'Sponsor Contacted: ' || v_sp.company_name
+          else 'Sponsor in Pipeline: ' || v_sp.company_name
+        end,
+        v_sp.company_name || ' (' || coalesce(v_sp.category, 'General') || ') current status: "' || replace(coalesce(v_sp.status, 'not_contacted'), '_', ' ') || '".',
+        'sponsor_status_changed',
+        v_sp.id,
+        null,
+        case when v_sp.status = 'interested' then '/calendar?sponsorId=' || v_sp.id::text else '/pipeline' end,
+        'sync_sp_adm:' || v_sp.id::text || ':' || coalesce(v_sp.status, 'not_contacted') || ':' || v_admin.id::text
+      );
+    end loop;
+
+    if v_sp.assigned_employee_id is not null then
+      perform public.create_notification_safe(
+        v_sp.assigned_employee_id,
+        'Assigned Sponsor: ' || v_sp.company_name,
+        v_sp.company_name || ' current status: "' || replace(coalesce(v_sp.status, 'not_contacted'), '_', ' ') || '".',
+        'sponsor_status_changed',
+        v_sp.id,
+        null,
+        case when v_sp.status = 'interested' then '/calendar?sponsorId=' || v_sp.id::text else '/employee/sponsors' end,
+        'sync_sp_emp:' || v_sp.id::text || ':' || coalesce(v_sp.status, 'not_contacted') || ':' || v_sp.assigned_employee_id::text
+      );
+    end if;
+  end loop;
+end $$;
+
+-- 9. Reload PostgREST schema cache so public.notifications is immediately available
 notify pgrst, 'reload schema';
