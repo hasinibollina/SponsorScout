@@ -47,6 +47,7 @@ export type AdminShortlistRow = {
 export type AdminEmailRow = {
   id: string;
   sponsor_id: string;
+  approval_id?: string | null;
   direction: string;
   sent_at: string | null;
 };
@@ -216,6 +217,42 @@ export function buildGrowthSeries(
       usersTotal,
     };
   });
+}
+
+const OUTREACH_ACTION_TYPES = new Set([
+  "initial_email",
+  "follow_up",
+  "follow_up_1",
+  "follow_up_2",
+]);
+
+export function mergeSentEmailsWithApprovals(
+  emails: AdminEmailRow[],
+  approvals: AdminApprovalRow[]
+): AdminEmailRow[] {
+  const sentEmails = emails.filter((e) => e.direction === "sent");
+  const recordedApprovalIds = new Set(
+    sentEmails
+      .map((e) => e.approval_id)
+      .filter((id): id is string => Boolean(id))
+  );
+
+  const syntheticFromApprovals: AdminEmailRow[] = approvals
+    .filter(
+      (a) =>
+        a.status === "approved" &&
+        OUTREACH_ACTION_TYPES.has(a.action_type) &&
+        !recordedApprovalIds.has(a.id)
+    )
+    .map((a) => ({
+      id: `approval-${a.id}`,
+      sponsor_id: a.sponsor_id,
+      approval_id: a.id,
+      direction: "sent",
+      sent_at: a.reviewed_at || a.created_at,
+    }));
+
+  return [...sentEmails, ...syntheticFromApprovals];
 }
 
 export function buildOperationsSeries(

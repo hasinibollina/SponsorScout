@@ -5,6 +5,10 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import NotificationsBell from "../../../components/NotificationsBell";
+import {
+  DailyOutreachStats,
+  fetchDailyOutreachStats,
+} from "../../../lib/outreachStats";
 import { supabase } from "../../../lib/supabase";
 
 type Approval = {
@@ -33,12 +37,7 @@ type SponsorInfo = {
   responded_at?: string | null;
 };
 
-type DailyStats = {
-  sent_today: number;
-  daily_min_target: number;
-  daily_max_limit: number;
-  remaining_today: number;
-};
+type DailyStats = DailyOutreachStats;
 
 export default function AdminApprovalsPage() {
   const router = useRouter();
@@ -130,34 +129,18 @@ export default function AdminApprovalsPage() {
         setProfileMap(nextProfileMap);
       }
 
-      const { data: statsData, error: statsError } = await supabase.rpc(
-        "get_daily_outgoing_email_stats"
-      );
-      if (!statsError && statsData && typeof statsData === "object") {
-        setDailyStats(statsData as DailyStats);
-      } else {
-        const todayStart = new Date();
-        todayStart.setHours(0, 0, 0, 0);
-        const { count } = await supabase
-          .from("email_history")
-          .select("id", { count: "exact", head: true })
-          .eq("direction", "sent")
-          .gte("sent_at", todayStart.toISOString());
-        const sent = count || 0;
-        setDailyStats({
-          sent_today: sent,
-          daily_min_target: 20,
-          daily_max_limit: 40,
-          remaining_today: Math.max(40 - sent, 0),
-        });
-      }
+      const nextStats = await fetchDailyOutreachStats();
+      setDailyStats(nextStats);
     }
 
     setLoading(false);
   }, [router]);
 
   useEffect(() => {
-    loadApprovals();
+    const timer = setTimeout(() => {
+      void loadApprovals();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [loadApprovals]);
 
   async function reviewRequest(
@@ -212,11 +195,14 @@ export default function AdminApprovalsPage() {
         return;
       }
 
-      const { error: rpcError } = await supabase.rpc("review_outreach_email", {
-        p_approval_id: approvalId,
-        p_decision: decision,
-        p_daily_limit: 40,
-      });
+      const { data: rpcData, error: rpcError } = await supabase.rpc(
+        "review_outreach_email",
+        {
+          p_approval_id: approvalId,
+          p_decision: decision,
+          p_daily_limit: 40,
+        }
+      );
 
       if (
         rpcError &&
@@ -224,19 +210,84 @@ export default function AdminApprovalsPage() {
           rpcError.message.includes("review_outreach_email"))
       ) {
         // Fallback if migration RPC is not yet applied
+        const nowIso = new Date().toISOString();
         const { error } = await supabase
           .from("approval_requests")
           .update({
             status: decision,
             reviewed_by: authData.user.id,
-            reviewed_at: new Date().toISOString(),
+            reviewed_at: nowIso,
           })
           .eq("id", approvalId)
           .eq("status", "pending");
 
         updateError = error;
+
+        if (!error && decision === "approved") {
+          const isFollowUp =
+            approval.action_type === "follow_up" ||
+            approval.action_type === "follow_up_1" ||
+            approval.action_type === "follow_up_2";
+          const currentSponsor = sponsorMap[approval.sponsor_id];
+
+          await supabase.from("email_history").insert({
+            sponsor_id: approval.sponsor_id,
+            approval_id: approval.id,
+            sender_id: approval.requested_by,
+            recipient_email: approval.recipient_email,
+            subject: approval.subject,
+            message: approval.message,
+            direction: "sent",
+            sent_at: nowIso,
+          });
+
+          if (currentSponsor) {
+            const keepStatus =
+              currentSponsor.status === "interested" ||
+              currentSponsor.status === "ready_to_sponsor" ||
+              currentSponsor.status === "declined";
+            await supabase
+              .from("sponsors")
+              .update({
+                status: keepStatus
+                  ? currentSponsor.status
+                  : isFollowUp
+                    ? "follow_up"
+                    : "contacted",
+                last_contacted_at: nowIso,
+              })
+              .eq("id", approval.sponsor_id);
+          }
+
+          setDailyStats((prev) => {
+            const nextSent = prev.sent_today + 1;
+            return {
+              ...prev,
+              sent_today: nextSent,
+              remaining_today: Math.max(prev.daily_max_limit - nextSent, 0),
+            };
+          });
+        }
       } else {
         updateError = rpcError;
+        if (
+          !rpcError &&
+          decision === "approved" &&
+          rpcData &&
+          typeof rpcData === "object" &&
+          "sent_today" in rpcData
+        ) {
+          const sentToday = Number(
+            (rpcData as { sent_today?: number }).sent_today
+          );
+          if (Number.isFinite(sentToday)) {
+            setDailyStats((prev) => ({
+              ...prev,
+              sent_today: sentToday,
+              remaining_today: Math.max(prev.daily_max_limit - sentToday, 0),
+            }));
+          }
+        }
       }
     }
 

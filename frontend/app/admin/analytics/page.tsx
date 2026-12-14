@@ -21,6 +21,7 @@ import {
   buildGrowthSeries,
   buildIndustryBreakdown,
   buildOperationsSeries,
+  mergeSentEmailsWithApprovals,
 } from "../../../lib/adminAnalytics";
 import {
   CampaignVolumeTable,
@@ -167,7 +168,7 @@ export default function AdminAnalyticsPage() {
         .order("created_at", { ascending: false }),
       supabase
         .from("email_history")
-        .select("id, sponsor_id, direction, sent_at")
+        .select("id, sponsor_id, approval_id, direction, sent_at")
         .order("sent_at", { ascending: false }),
       supabase
         .from("meetings")
@@ -538,16 +539,21 @@ export default function AdminAnalyticsPage() {
     [filteredSponsors]
   );
 
+  const mergedSentEmails = useMemo(
+    () => mergeSentEmailsWithApprovals(emails, approvals),
+    [emails, approvals]
+  );
+
   const filteredEmails = useMemo(
     () =>
-      emails.filter(
+      mergedSentEmails.filter(
         (e) =>
           isWithinDateRange(e.sent_at) &&
           (employeeFilter === "all" && stageFilter === "all"
             ? true
             : filteredSponsorIds.has(e.sponsor_id))
       ),
-    [emails, isWithinDateRange, employeeFilter, stageFilter, filteredSponsorIds]
+    [mergedSentEmails, isWithinDateRange, employeeFilter, stageFilter, filteredSponsorIds]
   );
 
   const filteredMeetings = useMemo(
