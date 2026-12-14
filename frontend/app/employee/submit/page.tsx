@@ -6,6 +6,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import NotificationsBell from "../../../components/NotificationsBell";
 import { API_URL } from "../../../lib/api";
+import {
+  DailyOutreachStats,
+  fetchDailyOutreachStats,
+} from "../../../lib/outreachStats";
 import { supabase } from "../../../lib/supabase";
 
 type Sponsor = {
@@ -35,12 +39,7 @@ type Request = {
   created_at: string;
 };
 
-type DailyStats = {
-  sent_today: number;
-  daily_min_target: number;
-  daily_max_limit: number;
-  remaining_today: number;
-};
+type DailyStats = DailyOutreachStats;
 
 type ResearchSource = {
   title?: string;
@@ -427,12 +426,8 @@ export default function EmployeeSubmitPage() {
       setRequests(loadedRequests);
     }
 
-    const { data: statsData } = await supabase.rpc(
-      "get_daily_outgoing_email_stats"
-    );
-    if (statsData && typeof statsData === "object") {
-      setDailyStats(statsData as DailyStats);
-    }
+    const nextStats = await fetchDailyOutreachStats();
+    setDailyStats(nextStats);
 
     const { data: discoveryRows } = await supabase
       .from("discovery_searches")

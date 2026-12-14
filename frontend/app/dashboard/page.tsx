@@ -13,6 +13,7 @@ import {
   OutreachMeetingsChart,
 } from "../../components/AdminAnalyticsPanels";
 import {
+  AdminApprovalRow,
   AdminEmailRow,
   AdminMeetingRow,
   AdminProfileRow,
@@ -23,6 +24,7 @@ import {
   buildGrowthSeries,
   buildIndustryBreakdown,
   buildOperationsSeries,
+  mergeSentEmailsWithApprovals,
 } from "../../lib/adminAnalytics";
 import { supabase } from "../../lib/supabase";
 
@@ -38,6 +40,7 @@ export default function DashboardPage() {
   const [adminSponsors, setAdminSponsors] = useState<AdminSponsorRow[]>([]);
   const [adminSearches, setAdminSearches] = useState<AdminSearchRow[]>([]);
   const [adminEmails, setAdminEmails] = useState<AdminEmailRow[]>([]);
+  const [adminApprovals, setAdminApprovals] = useState<AdminApprovalRow[]>([]);
   const [adminMeetings, setAdminMeetings] = useState<AdminMeetingRow[]>([]);
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
   const [clientNowMs, setClientNowMs] = useState(0);
@@ -98,15 +101,16 @@ export default function DashboardPage() {
             .order("updated_at", { ascending: false }),
           supabase
             .from("approval_requests")
-            .select("id")
-            .eq("status", "pending"),
+            .select(
+              "id, sponsor_id, requested_by, action_type, status, created_at, reviewed_at"
+            ),
           supabase
             .from("discovery_searches")
             .select("id, employee_id, event_details, sponsor_results, created_at")
             .order("created_at", { ascending: false }),
           supabase
             .from("email_history")
-            .select("id, sponsor_id, direction, sent_at")
+            .select("id, sponsor_id, approval_id, direction, sent_at")
             .order("sent_at", { ascending: false }),
           supabase
             .from("meetings")
@@ -121,7 +125,11 @@ export default function DashboardPage() {
           setAdminSponsors(sponsorsRes.data as AdminSponsorRow[]);
         }
         if (!approvalsRes.error && approvalsRes.data) {
-          setPendingApprovalsCount(approvalsRes.data.length);
+          const allApprovals = approvalsRes.data as AdminApprovalRow[];
+          setAdminApprovals(allApprovals);
+          setPendingApprovalsCount(
+            allApprovals.filter((a) => a.status === "pending").length
+          );
         }
         if (!searchesRes.error && searchesRes.data) {
           setAdminSearches(searchesRes.data as AdminSearchRow[]);
@@ -156,9 +164,14 @@ export default function DashboardPage() {
     [adminProfiles, adminSponsors, clientNowMs]
   );
 
+  const effectiveSentEmails = useMemo(
+    () => mergeSentEmailsWithApprovals(adminEmails, adminApprovals),
+    [adminEmails, adminApprovals]
+  );
+
   const operationsSeries = useMemo(
-    () => buildOperationsSeries(adminEmails, adminMeetings, clientNowMs),
-    [adminEmails, adminMeetings, clientNowMs]
+    () => buildOperationsSeries(effectiveSentEmails, adminMeetings, clientNowMs),
+    [effectiveSentEmails, adminMeetings, clientNowMs]
   );
 
   const dealFunnel = useMemo(
@@ -358,7 +371,7 @@ export default function DashboardPage() {
               <div className="rounded-xl border border-white/10 bg-[#181818] p-4">
                 <p className="text-xs text-gray-400">Emails Sent</p>
                 <p className="mt-1.5 text-2xl font-bold text-sky-300">
-                  {adminEmails.filter((e) => e.direction === "sent").length}
+                  {effectiveSentEmails.length}
                 </p>
                 <p className="mt-1 text-[11px] text-gray-500">
                   {adminMeetings.length} meetings tracked

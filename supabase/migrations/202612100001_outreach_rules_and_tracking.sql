@@ -528,3 +528,39 @@ begin
   );
 end;
 $$;
+
+-- 9. Allow Admins to record outgoing email history directly and backfill already-approved outreach drafts
+grant select, insert on public.email_history to authenticated;
+
+drop policy if exists "Admin inserts email history" on public.email_history;
+create policy "Admin inserts email history"
+on public.email_history for insert
+with check (public.is_admin());
+
+insert into public.email_history (
+  sponsor_id,
+  approval_id,
+  sender_id,
+  recipient_email,
+  subject,
+  message,
+  direction,
+  sent_at
+)
+select
+  ar.sponsor_id,
+  ar.id,
+  ar.requested_by,
+  ar.recipient_email,
+  ar.subject,
+  ar.message,
+  'sent',
+  coalesce(ar.reviewed_at, ar.created_at, now())
+from public.approval_requests ar
+where ar.status = 'approved'
+  and ar.action_type in ('initial_email', 'follow_up', 'follow_up_1', 'follow_up_2')
+  and not exists (
+    select 1 from public.email_history eh where eh.approval_id = ar.id
+  );
+
+notify pgrst, 'reload schema';
