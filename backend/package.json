@@ -19,9 +19,11 @@
     "@tavily/core": "^1.0.0",
     "cors": "^2.8.6",
     "dotenv": "^18.0.9",
-    "express": "^5.3.0"
+    "express": "^5.3.0",
+    "resend": "^6.50.0"
   },
   "devDependencies": {
-    "nodemon": "^3.1.14"
+    "nodemon": "^3.1.14",
+    "supabase": "^3.7.0"
   }
 }

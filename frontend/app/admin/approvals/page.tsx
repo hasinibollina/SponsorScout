@@ -1,6 +1,7 @@
 
 "use client";
 
+import { API_URL } from "../../../lib/api";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -41,7 +42,6 @@ type DailyStats = DailyOutreachStats;
 
 export default function AdminApprovalsPage() {
   const router = useRouter();
-
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [trackedSponsors, setTrackedSponsors] = useState<SponsorInfo[]>([]);
   const [sponsorMap, setSponsorMap] = useState<Record<string, SponsorInfo>>({});
@@ -142,38 +142,32 @@ export default function AdminApprovalsPage() {
     }, 0);
     return () => clearTimeout(timer);
   }, [loadApprovals]);
+async function reviewRequest(
+  approvalId: string,
+  decision: "approved" | "rejected"
+) {
+  setProcessing(approvalId);
+  setError("");
+  setSuccess("");
 
-  async function reviewRequest(
-    approvalId: string,
-    decision: "approved" | "rejected"
-  ) {
-    setProcessing(approvalId);
-    setError("");
-    setSuccess("");
-
+  try {
     const approval = approvals.find(
       (item) => item.id === approvalId
     );
 
     if (!approval) {
-      setProcessing(null);
-      setError("Approval request not found.");
-      return;
+      throw new Error("Approval request not found.");
     }
 
     const { data: authData, error: authError } =
       await supabase.auth.getUser();
 
     if (authError || !authData.user) {
-      setProcessing(null);
       router.replace("/login");
       return;
     }
 
-    let updateError = null;
-
     if (approval.action_type === "sponsor_claim") {
-      // Securely approve/reject and assign the sponsor exclusively.
       const { error } = await supabase.rpc(
         "review_sponsor_claim",
         {
@@ -182,138 +176,106 @@ export default function AdminApprovalsPage() {
         }
       );
 
-      updateError = error;
-    } else {
-      if (
-        decision === "approved" &&
-        dailyStats.sent_today >= dailyStats.daily_max_limit
-      ) {
-        setProcessing(null);
-        setError(
-          `Daily outgoing email limit (${dailyStats.daily_max_limit}/day) reached. Approve remaining drafts tomorrow.`
-        );
-        return;
-      }
+      if (error) throw error;
 
-      const { data: rpcData, error: rpcError } = await supabase.rpc(
-        "review_outreach_email",
-        {
-          p_approval_id: approvalId,
-          p_decision: decision,
-          p_daily_limit: 40,
-        }
-      );
-
-      if (
-        rpcError &&
-        (rpcError.code === "PGRST202" ||
-          rpcError.message.includes("review_outreach_email"))
-      ) {
-        // Fallback if migration RPC is not yet applied
-        const nowIso = new Date().toISOString();
-        const { error } = await supabase
-          .from("approval_requests")
-          .update({
-            status: decision,
-            reviewed_by: authData.user.id,
-            reviewed_at: nowIso,
-          })
-          .eq("id", approvalId)
-          .eq("status", "pending");
-
-        updateError = error;
-
-        if (!error && decision === "approved") {
-          const isFollowUp =
-            approval.action_type === "follow_up" ||
-            approval.action_type === "follow_up_1" ||
-            approval.action_type === "follow_up_2";
-          const currentSponsor = sponsorMap[approval.sponsor_id];
-
-          await supabase.from("email_history").insert({
-            sponsor_id: approval.sponsor_id,
-            approval_id: approval.id,
-            sender_id: approval.requested_by,
-            recipient_email: approval.recipient_email,
-            subject: approval.subject,
-            message: approval.message,
-            direction: "sent",
-            sent_at: nowIso,
-          });
-
-          if (currentSponsor) {
-            const keepStatus =
-              currentSponsor.status === "interested" ||
-              currentSponsor.status === "ready_to_sponsor" ||
-              currentSponsor.status === "declined";
-            await supabase
-              .from("sponsors")
-              .update({
-                status: keepStatus
-                  ? currentSponsor.status
-                  : isFollowUp
-                    ? "follow_up"
-                    : "contacted",
-                last_contacted_at: nowIso,
-              })
-              .eq("id", approval.sponsor_id);
-          }
-
-          setDailyStats((prev) => {
-            const nextSent = prev.sent_today + 1;
-            return {
-              ...prev,
-              sent_today: nextSent,
-              remaining_today: Math.max(prev.daily_max_limit - nextSent, 0),
-            };
-          });
-        }
-      } else {
-        updateError = rpcError;
-        if (
-          !rpcError &&
-          decision === "approved" &&
-          rpcData &&
-          typeof rpcData === "object" &&
-          "sent_today" in rpcData
-        ) {
-          const sentToday = Number(
-            (rpcData as { sent_today?: number }).sent_today
-          );
-          if (Number.isFinite(sentToday)) {
-            setDailyStats((prev) => ({
-              ...prev,
-              sent_today: sentToday,
-              remaining_today: Math.max(prev.daily_max_limit - sentToday, 0),
-            }));
-          }
-        }
-      }
-    }
-
-    setProcessing(null);
-
-    if (updateError) {
-      setError(updateError.message);
-      return;
-    }
-
-    if (approval.action_type === "sponsor_claim") {
       setSuccess(
         decision === "approved"
           ? "Sponsor claim approved. The sponsor is now exclusively assigned to the requesting employee."
           : "Sponsor claim rejected."
       );
     } else {
-      setSuccess(
-        decision === "approved"
-          ? "Communication draft approved and logged in email history."
-          : "Communication draft rejected."
-      );
+      if (
+        decision === "approved" &&
+        dailyStats.sent_today >= dailyStats.daily_max_limit
+      ) {
+        throw new Error(
+          `Daily outgoing email limit (${dailyStats.daily_max_limit}/day) reached.`
+        );
+      }
+      const { data: sessionData } =
+  await supabase.auth.getSession();
+
+const token = sessionData.session?.access_token;
+
+if (!token) {
+  throw new Error(
+    "Authentication session expired. Please log in again."
+  );
+}
+      const { error: updateError } = await supabase
+        .from("approval_requests")
+        .update({
+          status: decision,
+          reviewed_by: authData.user.id,
+          reviewed_at: new Date().toISOString(),
+        })
+        .eq("id", approvalId)
+        .eq("status", "pending");
+
+      if (updateError) throw updateError;
+
+      if (decision === "rejected") {
+        setSuccess("Communication draft rejected.");
+      } else {
+        const { data: sessionData } =
+          await supabase.auth.getSession();
+
+        const token = sessionData.session?.access_token;
+
+        if (!token) {
+          throw new Error("Authentication session expired. Please log in again.");
+        }
+
+        const response = await fetch(
+          `${API_URL}/api/outreach/send`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ approvalId }),
+          }
+        );
+
+        const result = await response.json();
+
+        if (!response.ok || !result.success) {
+  // If the email was not sent, restore the request
+  // so the admin can review it again.
+  if (!result.emailSent && !result.emailOutcomeUncertain) {
+    await supabase
+      .from("approval_requests")
+      .update({
+        status: "pending",
+        reviewed_by: null,
+        reviewed_at: null,
+      })
+      .eq("id", approvalId)
+      .eq("status", "approved");
+  }
+
+  throw new Error(
+    result.message || "Email sending failed."
+  );
+}
+
+        setSuccess("Email successfully sent through Resend.");
+      }
     }
 
     await loadApprovals();
+  } catch (error) {
+    setError(
+      error instanceof Error
+        ? error.message
+        : "Something went wrong."
+    );
+  } finally {
+    setProcessing(null);
   }
+}
+
 
   async function logout() {
     await supabase.auth.signOut();

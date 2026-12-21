@@ -14,6 +14,7 @@ const {
   validateMeetingEligibility,
   validateMeetingInput
 } = require("./services/meetingservice");
+const { sendOutreachEmail } = require("./services/emailservice");
 
 
 const app = express();
@@ -720,6 +721,126 @@ app.patch("/api/meetings/:id", async (req, res) => {
       success: false,
       message: "Unable to update meeting.",
       error: error.message
+    });
+  }
+});
+
+app.post("/api/outreach/send", async (req, res) => {
+  const authHeader = req.headers.authorization;
+
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    return res.status(401).json({
+      success: false,
+      message: "Authentication required."
+    });
+  }
+
+  if (process.env.EMAIL_SENDING_ENABLED !== "true") {
+    return res.status(403).json({
+      success: false,
+      disabled: true,
+      message: "Email sending is currently disabled."
+    });
+  }
+
+  const { approvalId } = req.body;
+
+  if (!approvalId) {
+    return res.status(400).json({
+      success: false,
+      message: "Approval ID is required."
+    });
+  }
+
+  let userClient;
+  let emailData;
+  let emailOutcomeUncertain = false;
+
+  try {
+    userClient = createUserSupabaseClient(authHeader);
+
+    const { data: authData, error: authError } =
+      await userClient.auth.getUser();
+
+    if (authError || !authData.user) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid authentication."
+      });
+    }
+
+    const { data, error: beginError } = await userClient.rpc(
+      "begin_outreach_send",
+      { p_approval_id: approvalId }
+    );
+
+    if (beginError) {
+      throw beginError;
+    }
+
+    emailData = data;
+
+    let emailResult;
+
+    try {
+      emailResult = await sendOutreachEmail({
+        to: emailData.recipient_email,
+        subject: emailData.subject,
+        message: emailData.message,
+        approvalId
+      });
+    } catch (sendError) {
+  const { error: failError } = await userClient.rpc(
+    "fail_outreach_send",
+    {
+      p_approval_id: approvalId,
+      p_error: sendError.message
+    }
+  );
+
+ if (failError) {
+  console.error(
+    "Could not update email failure status:",
+    failError
+  );
+emailOutcomeUncertain = true;
+  throw new Error(
+    "Email outcome is uncertain. Do not retry until the email status has been checked."
+  );
+}
+
+  throw sendError;
+}
+
+    const { data: finalData, error: finalError } =
+      await userClient.rpc("finalize_outreach_send", {
+        p_approval_id: approvalId,
+        p_provider_message_id: emailResult.emailId
+      });
+
+    if (finalError) {
+      console.error("Email sent, but database finalization failed:", {
+  approvalId,
+  resendEmailId: emailResult.emailId,
+  error: finalError
+});
+
+      return res.status(500).json({
+  success: false,
+  emailSent: true,
+  emailOutcomeUncertain: true,
+  message: "Email was sent, but database recording failed. Do not retry until the email status has been checked."
+});
+    }
+
+    return res.json(finalData);
+
+  } catch (error) {
+    console.error("Outreach email error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: error.message || "Could not send outreach email."
     });
   }
 });
