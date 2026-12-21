@@ -1,13 +1,20 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import {
   ActivitySeriesPoint,
   CampaignVolumeRow,
   DealFunnelStep,
+  FollowupEffectivenessRow,
   GrowthSeriesPoint,
   IndustryConversionRow,
+  MoneyRaisedPoint,
+  OngoingDealRow,
+  SponsoredCompanyRow,
+  formatINR,
 } from "../lib/adminAnalytics";
+import { DailyOutreachStats } from "../lib/outreachStats";
 
 function buildSmoothPath(points: Array<{ x: number; y: number }>): string {
   if (points.length === 0) return "";
@@ -420,6 +427,504 @@ export function IndustryConversionTable({
                   </td>
                   <td className="py-2.5 pl-2 text-right font-semibold text-emerald-300">
                     {row.conversionPct}%
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function MoneyRaisedChart({
+  data,
+  totalRaised,
+  sponsoredCount,
+}: {
+  data: MoneyRaisedPoint[];
+  totalRaised: number;
+  sponsoredCount: number;
+}) {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  const width = 560;
+  const height = 210;
+  const padX = 52;
+  const padTop = 20;
+  const padBottom = 34;
+  const chartW = width - padX * 2;
+  const chartH = height - padTop - padBottom;
+
+  const maxAmount = Math.max(1000, ...data.map((d) => d.amount));
+  const barSlot = data.length > 0 ? chartW / data.length : chartW;
+  const barWidth = Math.min(46, barSlot * 0.54);
+
+  const activeBucket =
+    hoverIdx !== null && data[hoverIdx] ? data[hoverIdx] : null;
+
+  return (
+    <div className="rounded-2xl border border-white/10 bg-[#181818] p-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="text-[11px] font-semibold tracking-widest text-emerald-300">
+            SPONSORSHIP REVENUE
+          </p>
+          <h2 className="mt-1 text-lg font-semibold text-white">
+            Money Raised Over Time Period
+          </h2>
+          <p className="text-xs text-gray-400">
+            {activeBucket
+              ? `${activeBucket.label}: ${formatINR(activeBucket.amount)} (${activeBucket.sponsorCount} sponsors)`
+              : `${sponsoredCount} confirmed sponsor(s) contributing ${formatINR(totalRaised)}`}
+          </p>
+        </div>
+
+        <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-emerald-300">
+          {formatINR(totalRaised)}
+        </span>
+      </div>
+
+      <div className="mt-4 w-full overflow-x-auto">
+        <svg viewBox={`0 0 ${width} ${height}`} className="h-52 w-full min-w-[360px]">
+          {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
+            const y = padTop + chartH * (1 - frac);
+            const val = Math.round(maxAmount * frac);
+            const label =
+              val >= 100000
+                ? `₹${(val / 100000).toFixed(1)}L`
+                : val >= 1000
+                  ? `₹${Math.round(val / 1000)}k`
+                  : `₹${val}`;
+            return (
+              <g key={frac}>
+                <line
+                  x1={padX}
+                  x2={width - 16}
+                  y1={y}
+                  y2={y}
+                  stroke="rgba(255,255,255,0.07)"
+                  strokeDasharray="3 3"
+                />
+                <text
+                  x={padX - 8}
+                  y={y + 3}
+                  textAnchor="end"
+                  fill="rgba(255,255,255,0.45)"
+                  fontSize="10"
+                >
+                  {label}
+                </text>
+              </g>
+            );
+          })}
+
+          {data.map((d, i) => {
+            const x = padX + i * barSlot + (barSlot - barWidth) / 2;
+            const barH =
+              d.amount > 0 ? Math.max((d.amount / maxAmount) * chartH, 6) : 3;
+            const y = padTop + chartH - barH;
+            const isHovered = hoverIdx === i;
+
+            return (
+              <g
+                key={d.label + i}
+                onMouseEnter={() => setHoverIdx(i)}
+                onMouseLeave={() => setHoverIdx(null)}
+                className="cursor-pointer"
+              >
+                <rect
+                  x={x}
+                  y={y}
+                  width={barWidth}
+                  height={barH}
+                  rx="6"
+                  fill={
+                    d.amount > 0
+                      ? isHovered
+                        ? "#6ee7b7"
+                        : "#10b981"
+                      : "rgba(255,255,255,0.12)"
+                  }
+                />
+                {d.sponsorCount > 0 && (
+                  <text
+                    x={x + barWidth / 2}
+                    y={Math.max(y - 6, 12)}
+                    textAnchor="middle"
+                    fill="#a7f3d0"
+                    fontSize="10"
+                    fontWeight="600"
+                  >
+                    {d.sponsorCount}
+                  </text>
+                )}
+                <text
+                  x={x + barWidth / 2}
+                  y={height - 10}
+                  textAnchor="middle"
+                  fill="rgba(255,255,255,0.5)"
+                  fontSize="10"
+                >
+                  {d.label}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+    </div>
+  );
+}
+
+export function OutreachCapacityPanel({
+  dailyStats,
+  followupRows,
+  emailsSentInRange,
+}: {
+  dailyStats: DailyOutreachStats;
+  followupRows: FollowupEffectivenessRow[];
+  emailsSentInRange: number;
+}) {
+  const usagePct =
+    dailyStats.daily_max_limit > 0
+      ? Math.min(
+          Math.round((dailyStats.sent_today / dailyStats.daily_max_limit) * 100),
+          100
+        )
+      : 0;
+
+  return (
+    <div className="rounded-2xl border border-white/10 bg-[#181818] p-6">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <p className="text-[11px] font-semibold tracking-widest text-sky-300">
+            FOLLOW-UP &amp; SEND CAPACITY
+          </p>
+          <h2 className="mt-1 text-lg font-semibold text-white">
+            Daily Email Limit &amp; Follow-up Impact
+          </h2>
+        </div>
+        <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-[11px] font-semibold text-sky-300">
+          {emailsSentInRange} sent in filter
+        </span>
+      </div>
+
+      {/* Daily limit bar */}
+      <div className="mt-5 rounded-xl border border-white/10 bg-[#111] p-4">
+        <div className="flex items-center justify-between text-xs">
+          <span className="text-gray-300">
+            Today&apos;s Outgoing Cap ({dailyStats.daily_min_target}–
+            {dailyStats.daily_max_limit}/day)
+          </span>
+          <span className="font-semibold text-white">
+            {dailyStats.sent_today} / {dailyStats.daily_max_limit} sent ·{" "}
+            <span className="text-emerald-300">
+              {dailyStats.remaining_today} remaining
+            </span>
+          </span>
+        </div>
+        <div className="mt-2.5 h-2.5 w-full overflow-hidden rounded-full bg-white/10">
+          <div
+            className="h-full rounded-full bg-sky-400 transition-all duration-500"
+            style={{ width: `${usagePct}%` }}
+          />
+        </div>
+      </div>
+
+      {/* Follow-up stage conversion */}
+      <div className="mt-5 space-y-3">
+        <p className="text-xs font-medium text-gray-400">
+          Sponsor Conversion by Follow-up Sequence (Max 2 Follow-ups)
+        </p>
+        {followupRows.map((row) => (
+          <div
+            key={row.bucket}
+            className="rounded-xl border border-white/10 bg-[#111] px-4 py-3"
+          >
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-white">{row.label}</span>
+              <span className="text-gray-300">
+                {row.positiveCount}/{row.sponsorCount} positive (
+                <span className="font-semibold text-emerald-300">
+                  {row.conversionPct}%
+                </span>
+                )
+              </span>
+            </div>
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+              <div
+                className="h-full rounded-full bg-emerald-400 transition-all duration-500"
+                style={{
+                  width: `${
+                    row.sponsorCount > 0 ? Math.max(row.conversionPct, 4) : 0
+                  }%`,
+                }}
+              />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function SponsoredCompaniesPanel({
+  rows,
+  totalRaised,
+  dateLabel,
+  onEditDeal,
+  onExportCsv,
+}: {
+  rows: SponsoredCompanyRow[];
+  totalRaised: number;
+  dateLabel: string;
+  onEditDeal: (sponsorId: string) => void;
+  onExportCsv: () => void;
+}) {
+  return (
+    <div className="rounded-2xl border border-white/10 bg-[#181818] p-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <p className="text-[11px] font-semibold tracking-widest text-emerald-300">
+            SPONSORED COMPANIES LEDGER
+          </p>
+          <h2 className="mt-1 text-xl font-semibold text-white">
+            Companies That Sponsored ({dateLabel})
+          </h2>
+          <p className="mt-1 text-xs text-gray-400">
+            Confirmed sponsors &amp; money raised during the selected time
+            period ({rows.length} companies · Total:{" "}
+            <span className="font-semibold text-emerald-300">
+              {formatINR(totalRaised)}
+            </span>
+            ).
+          </p>
+        </div>
+
+        <button
+          type="button"
+          disabled={rows.length === 0}
+          onClick={onExportCsv}
+          className="rounded-lg border border-white/20 px-3.5 py-2 text-xs font-semibold text-white hover:border-[#B7352D] disabled:opacity-45"
+        >
+          Export Sponsored CSV
+        </button>
+      </div>
+
+      {rows.length === 0 ? (
+        <div className="mt-5 rounded-xl border border-white/10 bg-[#111] p-6 text-center text-sm text-gray-400">
+          No companies have status Ready to Sponsor or Successfully Closed in
+          this time period.
+        </div>
+      ) : (
+        <div className="mt-5 overflow-x-auto">
+          <table className="w-full min-w-[760px] text-left text-xs">
+            <thead>
+              <tr className="border-b border-white/10 text-[11px] uppercase tracking-wider text-gray-400">
+                <th className="py-2.5 pr-3">Company</th>
+                <th className="py-2.5 px-2">Tier &amp; Status</th>
+                <th className="py-2.5 px-2 text-right">Money Raised</th>
+                <th className="py-2.5 px-2">Sponsored Date</th>
+                <th className="py-2.5 px-2">Employee</th>
+                <th className="py-2.5 px-2 text-center">Follow-ups</th>
+                <th className="py-2.5 pl-2 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/10">
+              {rows.map((row) => (
+                <tr key={row.id} className="hover:bg-white/5">
+                  <td className="py-3 pr-3">
+                    <p className="font-semibold text-white">{row.companyName}</p>
+                    <p className="text-[11px] text-gray-500">{row.industry}</p>
+                  </td>
+                  <td className="py-3 px-2">
+                    <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                      {row.tier}
+                    </span>
+                    <p className="mt-1 text-[11px] text-gray-400">
+                      {row.statusLabel}
+                    </p>
+                  </td>
+                  <td className="py-3 px-2 text-right font-bold text-emerald-300">
+                    {row.amount > 0 ? formatINR(row.amount) : "Amount not set"}
+                  </td>
+                  <td className="py-3 px-2 text-gray-300">
+                    {new Date(row.sponsoredAt).toLocaleDateString()}
+                  </td>
+                  <td className="py-3 px-2 text-gray-300">{row.ownerName}</td>
+                  <td className="py-3 px-2 text-center text-gray-300">
+                    {row.followupsUsed} / 2
+                  </td>
+                  <td className="py-3 pl-2 text-right">
+                    <button
+                      type="button"
+                      onClick={() => onEditDeal(row.id)}
+                      className="rounded-md border border-[#B7352D]/60 px-2.5 py-1 text-[11px] font-semibold text-[#E15A50] hover:bg-[#B7352D] hover:text-white"
+                    >
+                      {row.amount > 0 ? "Edit Amount" : "Record Amount"}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function OngoingOperationsPanel({
+  ongoingDeals,
+  pendingApprovalsCount,
+  upcomingMeetingsCount,
+  onEditDeal,
+}: {
+  ongoingDeals: OngoingDealRow[];
+  pendingApprovalsCount: number;
+  upcomingMeetingsCount: number;
+  onEditDeal: (sponsorId: string) => void;
+}) {
+  const [filterTab, setFilterTab] = useState<
+    "all" | "outreach" | "interested" | "meetings_negotiation"
+  >("all");
+
+  const visibleDeals = ongoingDeals.filter((d) => {
+    if (filterTab === "outreach") {
+      return d.status === "contacted" || d.status === "follow_up";
+    }
+    if (filterTab === "interested") {
+      return d.status === "interested";
+    }
+    if (filterTab === "meetings_negotiation") {
+      return d.status === "meeting_scheduled" || d.status === "negotiation";
+    }
+    return true;
+  });
+
+  return (
+    <div className="rounded-2xl border border-white/10 bg-[#181818] p-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <p className="text-[11px] font-semibold tracking-widest text-amber-300">
+            ONGOING WORK &amp; DEAL STATUS
+          </p>
+          <h2 className="mt-1 text-xl font-semibold text-white">
+            Status of Ongoing Sponsorships
+          </h2>
+          <p className="mt-1 text-xs text-gray-400">
+            Live tracking of active outreach, follow-ups, interested sponsors,
+            scheduled meetings, and pending approvals.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <Link
+            href="/admin/approvals"
+            className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 font-medium text-amber-200 hover:bg-amber-500/20"
+          >
+            {pendingApprovalsCount} Pending Approval(s) →
+          </Link>
+          <Link
+            href="/calendar"
+            className="rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 font-medium text-sky-200 hover:bg-sky-500/20"
+          >
+            {upcomingMeetingsCount} Upcoming Meeting(s) →
+          </Link>
+        </div>
+      </div>
+
+      {/* Sub-filters */}
+      <div className="mt-5 flex flex-wrap gap-2">
+        {(
+          [
+            ["all", `All Ongoing (${ongoingDeals.length})`],
+            [
+              "outreach",
+              `Outreach & Follow-up (${ongoingDeals.filter((d) => d.status === "contacted" || d.status === "follow_up").length})`,
+            ],
+            [
+              "interested",
+              `Interested (${ongoingDeals.filter((d) => d.status === "interested").length})`,
+            ],
+            [
+              "meetings_negotiation",
+              `Meetings & Negotiation (${ongoingDeals.filter((d) => d.status === "meeting_scheduled" || d.status === "negotiation").length})`,
+            ],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setFilterTab(key)}
+            className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+              filterTab === key
+                ? "bg-[#B7352D] text-white"
+                : "border border-white/15 bg-[#111] text-white/70 hover:text-white"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {visibleDeals.length === 0 ? (
+        <p className="mt-5 rounded-xl border border-white/10 bg-[#111] p-6 text-center text-sm text-gray-400">
+          No ongoing sponsors match this status filter.
+        </p>
+      ) : (
+        <div className="mt-4 overflow-x-auto">
+          <table className="w-full min-w-[740px] text-left text-xs">
+            <thead>
+              <tr className="border-b border-white/10 text-[11px] uppercase tracking-wider text-gray-400">
+                <th className="py-2.5 pr-3">Sponsor</th>
+                <th className="py-2.5 px-2">Current Status</th>
+                <th className="py-2.5 px-2">Owner</th>
+                <th className="py-2.5 px-2 text-center">Follow-ups</th>
+                <th className="py-2.5 px-2 text-right">Expected Deal</th>
+                <th className="py-2.5 px-2">Last Activity</th>
+                <th className="py-2.5 pl-2 text-right">Deal Info</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/10">
+              {visibleDeals.slice(0, 15).map((deal) => (
+                <tr key={deal.id} className="hover:bg-white/5">
+                  <td className="py-3 pr-3">
+                    <p className="font-semibold text-white">{deal.companyName}</p>
+                    <p className="text-[11px] text-gray-500">{deal.industry}</p>
+                  </td>
+                  <td className="py-3 px-2">
+                    <span className="rounded border border-white/15 bg-[#111] px-2 py-0.5 text-[11px] font-medium text-sky-300">
+                      {deal.statusLabel}
+                    </span>
+                    {deal.hasPendingClaim && (
+                      <span className="ml-1.5 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
+                        Claim Pending
+                      </span>
+                    )}
+                  </td>
+                  <td className="py-3 px-2 text-gray-300">{deal.ownerName}</td>
+                  <td className="py-3 px-2 text-center text-gray-300">
+                    {deal.followupsUsed} / 2
+                  </td>
+                  <td className="py-3 px-2 text-right text-gray-200">
+                    {deal.expectedAmount > 0
+                      ? formatINR(deal.expectedAmount)
+                      : "—"}
+                  </td>
+                  <td className="py-3 px-2 text-gray-400">
+                    {new Date(deal.lastActivityAt).toLocaleDateString()}
+                  </td>
+                  <td className="py-3 pl-2 text-right">
+                    <button
+                      type="button"
+                      onClick={() => onEditDeal(deal.id)}
+                      className="rounded-md border border-white/15 px-2.5 py-1 text-[11px] text-white/80 hover:border-[#B7352D]"
+                    >
+                      Set Value
+                    </button>
                   </td>
                 </tr>
               ))}

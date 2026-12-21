@@ -1,3 +1,5 @@
+import { STATUS_LABELS, mapSponsorToPipelineStage } from "./pipeline";
+
 export type AdminProfileRow = {
   id: string;
   full_name: string | null;
@@ -12,7 +14,14 @@ export type AdminSponsorRow = {
   status: string;
   assigned_employee_id: string | null;
   has_pending_claim?: boolean | null;
+  followup_count?: number | null;
+  initial_email_sent_at?: string | null;
+  last_contacted_at?: string | null;
+  response_notes?: string | null;
   responded_at?: string | null;
+  sponsorship_amount?: number | string | null;
+  sponsorship_tier?: string | null;
+  sponsored_at?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -378,6 +387,259 @@ export function buildIndustryBreakdown(
       closedCount: g.closed,
     }))
     .sort((a, b) => b.sponsors - a.sponsors || b.conversionPct - a.conversionPct);
+}
+
+export type MoneyRaisedPoint = {
+  label: string;
+  amount: number;
+  sponsorCount: number;
+};
+
+export type SponsoredCompanyRow = {
+  id: string;
+  companyName: string;
+  industry: string;
+  status: string;
+  statusLabel: string;
+  tier: string;
+  amount: number;
+  sponsoredAt: string;
+  ownerId: string | null;
+  ownerName: string;
+  followupsUsed: number;
+  notes: string;
+};
+
+export type OngoingDealRow = {
+  id: string;
+  companyName: string;
+  industry: string;
+  status: string;
+  statusLabel: string;
+  stageKey: string;
+  ownerName: string;
+  hasPendingClaim: boolean;
+  followupsUsed: number;
+  expectedAmount: number;
+  lastActivityAt: string;
+};
+
+export type FollowupEffectivenessRow = {
+  bucket: string;
+  label: string;
+  sponsorCount: number;
+  positiveCount: number;
+  conversionPct: number;
+};
+
+export function parseSponsorAmount(
+  raw: number | string | null | undefined
+): number {
+  if (raw === null || raw === undefined || raw === "") return 0;
+  const num = Number(raw);
+  return Number.isFinite(num) && num >= 0 ? num : 0;
+}
+
+export function formatINR(amount: number): string {
+  return new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    maximumFractionDigits: 0,
+  }).format(Number.isFinite(amount) ? amount : 0);
+}
+
+export function getEffectiveSponsoredDate(sponsor: AdminSponsorRow): string {
+  return (
+    sponsor.sponsored_at ||
+    sponsor.responded_at ||
+    sponsor.updated_at ||
+    sponsor.created_at
+  );
+}
+
+export function isSponsoredDealStatus(status: string): boolean {
+  return status === "ready_to_sponsor" || status === "successfully_closed";
+}
+
+export function buildMoneyRaisedSeries(
+  sponsoredSponsors: AdminSponsorRow[],
+  nowMs: number
+): MoneyRaisedPoint[] {
+  const timestamps = sponsoredSponsors.map((s) =>
+    new Date(getEffectiveSponsoredDate(s)).getTime()
+  );
+  const buckets = getBucketBounds(timestamps, nowMs, 6);
+
+  return buckets.map((b) => {
+    const matches = sponsoredSponsors.filter((s) => {
+      const ts = new Date(getEffectiveSponsoredDate(s)).getTime();
+      return ts >= b.start && ts < b.end;
+    });
+
+    const amount = matches.reduce(
+      (sum, s) => sum + parseSponsorAmount(s.sponsorship_amount),
+      0
+    );
+
+    return {
+      label: b.label,
+      amount,
+      sponsorCount: matches.length,
+    };
+  });
+}
+
+export function buildSponsoredCompanyRows(
+  sponsoredSponsors: AdminSponsorRow[],
+  profileMap: Record<string, { full_name: string | null }>
+): SponsoredCompanyRow[] {
+  return sponsoredSponsors
+    .map((s) => {
+      const ownerId = s.assigned_employee_id;
+      const ownerName = ownerId
+        ? profileMap[ownerId]?.full_name || `Employee (${ownerId.slice(0, 6)})`
+        : "Unassigned";
+
+      return {
+        id: s.id,
+        companyName: s.company_name,
+        industry: (s.category || "").trim() || "Uncategorized",
+        status: s.status,
+        statusLabel: STATUS_LABELS[s.status] || s.status.replaceAll("_", " "),
+        tier: (s.sponsorship_tier || "").trim() || "Standard",
+        amount: parseSponsorAmount(s.sponsorship_amount),
+        sponsoredAt: getEffectiveSponsoredDate(s),
+        ownerId,
+        ownerName,
+        followupsUsed: Math.max(Number(s.followup_count ?? 0), 0),
+        notes: (s.response_notes || "").trim(),
+      };
+    })
+    .sort(
+      (a, b) =>
+        new Date(b.sponsoredAt).getTime() - new Date(a.sponsoredAt).getTime()
+    );
+}
+
+export function buildOngoingDealRows(
+  sponsors: AdminSponsorRow[],
+  pendingClaimIds: Set<string>,
+  profileMap: Record<string, { full_name: string | null }>
+): OngoingDealRow[] {
+  return sponsors
+    .filter((s) => !isSponsoredDealStatus(s.status) && s.status !== "declined")
+    .map((s) => {
+      const hasPendingClaim =
+        Boolean(s.has_pending_claim) || pendingClaimIds.has(s.id);
+      const stageKey = mapSponsorToPipelineStage({
+        ...s,
+        has_pending_claim: hasPendingClaim,
+      });
+      const ownerName = s.assigned_employee_id
+        ? profileMap[s.assigned_employee_id]?.full_name ||
+          `Employee (${s.assigned_employee_id.slice(0, 6)})`
+        : hasPendingClaim
+          ? "Claim Pending"
+          : "Unassigned";
+
+      return {
+        id: s.id,
+        companyName: s.company_name,
+        industry: (s.category || "").trim() || "Uncategorized",
+        status: s.status,
+        statusLabel: STATUS_LABELS[s.status] || s.status.replaceAll("_", " "),
+        stageKey,
+        ownerName,
+        hasPendingClaim,
+        followupsUsed: Math.max(Number(s.followup_count ?? 0), 0),
+        expectedAmount: parseSponsorAmount(s.sponsorship_amount),
+        lastActivityAt:
+          s.last_contacted_at || s.responded_at || s.updated_at || s.created_at,
+      };
+    })
+    .sort(
+      (a, b) =>
+        new Date(b.lastActivityAt).getTime() -
+        new Date(a.lastActivityAt).getTime()
+    );
+}
+
+export function buildFollowupEffectiveness(
+  sponsors: AdminSponsorRow[]
+): FollowupEffectivenessRow[] {
+  const buckets = [
+    {
+      bucket: "0",
+      label: "Initial Email Only (0/2)",
+      match: (count: number) => count <= 0,
+    },
+    {
+      bucket: "1",
+      label: "After Follow-up #1 (1/2)",
+      match: (count: number) => count === 1,
+    },
+    {
+      bucket: "2",
+      label: "After Follow-up #2 (2/2)",
+      match: (count: number) => count >= 2,
+    },
+  ];
+
+  return buckets.map((b) => {
+    const group = sponsors.filter((s) =>
+      b.match(Math.max(Number(s.followup_count ?? 0), 0))
+    );
+    const positiveCount = group.filter((s) =>
+      POSITIVE_STATUSES.has(s.status)
+    ).length;
+
+    return {
+      bucket: b.bucket,
+      label: b.label,
+      sponsorCount: group.length,
+      positiveCount,
+      conversionPct:
+        group.length > 0 ? Math.round((positiveCount / group.length) * 100) : 0,
+    };
+  });
+}
+
+export function buildSponsoredCsvContent(rows: SponsoredCompanyRow[]): string {
+  const headers = [
+    "Company Name",
+    "Industry",
+    "Status",
+    "Sponsorship Tier",
+    "Amount Raised (INR)",
+    "Sponsored Date",
+    "Assigned Employee",
+    "Follow-ups Used",
+    "Notes",
+  ];
+
+  const escape = (val: string | number) =>
+    `"${String(val ?? "").replace(/"/g, '""')}"`;
+
+  const lines = [
+    headers.map(escape).join(","),
+    ...rows.map((r) =>
+      [
+        r.companyName,
+        r.industry,
+        r.statusLabel,
+        r.tier,
+        r.amount,
+        r.sponsoredAt,
+        r.ownerName,
+        `${r.followupsUsed}/2`,
+        r.notes,
+      ]
+        .map(escape)
+        .join(",")
+    ),
+  ];
+
+  return lines.join("\n");
 }
 
 export function buildCampaignVolumeRows(

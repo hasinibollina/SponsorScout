@@ -16,19 +16,37 @@ import {
   AdminEmailRow,
   AdminMeetingRow,
   AdminSearchRow,
+  AdminSponsorRow,
   buildCampaignVolumeRows,
   buildDealFunnel,
+  buildFollowupEffectiveness,
   buildGrowthSeries,
   buildIndustryBreakdown,
+  buildMoneyRaisedSeries,
+  buildOngoingDealRows,
   buildOperationsSeries,
+  buildSponsoredCompanyRows,
+  buildSponsoredCsvContent,
+  formatINR,
+  getEffectiveSponsoredDate,
+  isSponsoredDealStatus,
   mergeSentEmailsWithApprovals,
+  parseSponsorAmount,
 } from "../../../lib/adminAnalytics";
+import {
+  DailyOutreachStats,
+  fetchDailyOutreachStats,
+} from "../../../lib/outreachStats";
 import {
   CampaignVolumeTable,
   DealFunnelPanel,
   GrowthTrendChart,
   IndustryConversionTable,
+  MoneyRaisedChart,
+  OngoingOperationsPanel,
+  OutreachCapacityPanel,
   OutreachMeetingsChart,
+  SponsoredCompaniesPanel,
 } from "../../../components/AdminAnalyticsPanels";
 
 type ProfileRow = {
@@ -38,16 +56,7 @@ type ProfileRow = {
   created_at: string;
 };
 
-type SponsorRow = {
-  id: string;
-  company_name: string;
-  category: string | null;
-  status: string;
-  assigned_employee_id: string | null;
-  has_pending_claim?: boolean | null;
-  created_at: string;
-  updated_at: string;
-};
+type SponsorRow = AdminSponsorRow;
 
 type ApprovalRow = {
   id: string;
@@ -93,7 +102,20 @@ export default function AdminAnalyticsPage() {
   const [emails, setEmails] = useState<AdminEmailRow[]>([]);
   const [meetings, setMeetings] = useState<AdminMeetingRow[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>([]);
+  const [dailyStats, setDailyStats] = useState<DailyOutreachStats>({
+    sent_today: 0,
+    daily_min_target: 20,
+    daily_max_limit: 40,
+    remaining_today: 40,
+  });
   const [clientNowMs, setClientNowMs] = useState<number>(0);
+
+  const [editingSponsor, setEditingSponsor] = useState<SponsorRow | null>(null);
+  const [dealAmountInput, setDealAmountInput] = useState("");
+  const [dealTierInput, setDealTierInput] = useState("Gold");
+  const [dealDateInput, setDealDateInput] = useState("");
+  const [savingDeal, setSavingDeal] = useState(false);
+  const [dealNotice, setDealNotice] = useState("");
 
   const [datePreset, setDatePreset] = useState<DatePreset>("all");
   const [customFrom, setCustomFrom] = useState("");
@@ -216,6 +238,9 @@ export default function AdminAnalyticsPage() {
     if (errors.length > 0) {
       setError(errors.join(" | "));
     }
+
+    const nextDailyStats = await fetchDailyOutreachStats();
+    setDailyStats(nextDailyStats);
 
     setLoading(false);
   }, [router]);
@@ -520,6 +545,9 @@ export default function AdminAnalyticsPage() {
       const empDeclined = empSponsors.filter(
         (s) => s.status === "declined"
       ).length;
+      const empMoneyRaised = empSponsors
+        .filter((s) => isSponsoredDealStatus(s.status))
+        .reduce((sum, s) => sum + parseSponsorAmount(s.sponsorship_amount), 0);
 
       return {
         id: emp.id,
@@ -531,6 +559,7 @@ export default function AdminAnalyticsPage() {
         interested: empInterested,
         closed: empClosed,
         declined: empDeclined,
+        moneyRaised: empMoneyRaised,
       };
     });
   }, [
@@ -603,6 +632,195 @@ export default function AdminAnalyticsPage() {
     () => buildCampaignVolumeRows(filteredSearches, sponsors, profileMap),
     [filteredSearches, sponsors, profileMap]
   );
+
+  // Sponsors that actually closed / committed within the selected time period
+  const sponsoredInPeriod = useMemo(() => {
+    return sponsors.filter((sponsor) => {
+      if (!isSponsoredDealStatus(sponsor.status)) return false;
+      if (!isWithinDateRange(getEffectiveSponsoredDate(sponsor))) return false;
+      if (employeeFilter === "unassigned" && sponsor.assigned_employee_id) {
+        return false;
+      }
+      if (
+        employeeFilter !== "all" &&
+        employeeFilter !== "unassigned" &&
+        sponsor.assigned_employee_id !== employeeFilter
+      ) {
+        return false;
+      }
+      if (stageFilter !== "all") {
+        const stage = mapSponsorToPipelineStage({
+          ...sponsor,
+          has_pending_claim:
+            Boolean(sponsor.has_pending_claim) ||
+            pendingClaimSponsorIds.has(sponsor.id),
+        });
+        if (stage !== stageFilter) return false;
+      }
+      return true;
+    });
+  }, [
+    sponsors,
+    isWithinDateRange,
+    employeeFilter,
+    stageFilter,
+    pendingClaimSponsorIds,
+  ]);
+
+  const totalMoneyRaised = useMemo(
+    () =>
+      sponsoredInPeriod.reduce(
+        (sum, s) => sum + parseSponsorAmount(s.sponsorship_amount),
+        0
+      ),
+    [sponsoredInPeriod]
+  );
+
+  const avgDealSize = useMemo(
+    () =>
+      sponsoredInPeriod.length > 0
+        ? Math.round(totalMoneyRaised / sponsoredInPeriod.length)
+        : 0,
+    [totalMoneyRaised, sponsoredInPeriod.length]
+  );
+
+  const pipelineExpectedValue = useMemo(
+    () =>
+      filteredSponsors
+        .filter((s) => !isSponsoredDealStatus(s.status) && s.status !== "declined")
+        .reduce((sum, s) => sum + parseSponsorAmount(s.sponsorship_amount), 0),
+    [filteredSponsors]
+  );
+
+  const moneyRaisedSeries = useMemo(
+    () => buildMoneyRaisedSeries(sponsoredInPeriod, clientNowMs),
+    [sponsoredInPeriod, clientNowMs]
+  );
+
+  const sponsoredCompanyRows = useMemo(
+    () => buildSponsoredCompanyRows(sponsoredInPeriod, profileMap),
+    [sponsoredInPeriod, profileMap]
+  );
+
+  const ongoingDealRows = useMemo(
+    () =>
+      buildOngoingDealRows(
+        filteredSponsors,
+        pendingClaimSponsorIds,
+        profileMap
+      ),
+    [filteredSponsors, pendingClaimSponsorIds, profileMap]
+  );
+
+  const followupEffectiveness = useMemo(
+    () => buildFollowupEffectiveness(filteredSponsors),
+    [filteredSponsors]
+  );
+
+  const pendingApprovalsTotal = useMemo(
+    () => approvals.filter((a) => a.status === "pending").length,
+    [approvals]
+  );
+
+  const upcomingMeetingsTotal = useMemo(
+    () => filteredMeetings.filter((m) => m.status === "upcoming").length,
+    [filteredMeetings]
+  );
+
+  const datePresetLabel = useMemo(() => {
+    if (datePreset === "today") return "Today";
+    if (datePreset === "7d") return "Last 7 Days";
+    if (datePreset === "30d") return "Last 30 Days";
+    if (datePreset === "custom") {
+      if (customFrom || customTo) {
+        return `${customFrom || "Start"} to ${customTo || "Now"}`;
+      }
+      return "Custom Range";
+    }
+    return "All Time";
+  }, [datePreset, customFrom, customTo]);
+
+  function openEditDealModal(sponsorId: string) {
+    const sp = sponsors.find((s) => s.id === sponsorId);
+    if (!sp) return;
+    setEditingSponsor(sp);
+    setDealAmountInput(
+      sp.sponsorship_amount !== undefined && sp.sponsorship_amount !== null
+        ? String(sp.sponsorship_amount)
+        : "0"
+    );
+    setDealTierInput(sp.sponsorship_tier || "Gold");
+    const effective = getEffectiveSponsoredDate(sp);
+    setDealDateInput(effective ? effective.slice(0, 10) : "");
+    setDealNotice("");
+  }
+
+  async function saveDealFinancials(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!editingSponsor) return;
+
+    const parsedAmount = Number(dealAmountInput);
+    if (!Number.isFinite(parsedAmount) || parsedAmount < 0) {
+      setDealNotice("Please enter a valid non-negative sponsorship amount.");
+      return;
+    }
+
+    setSavingDeal(true);
+    setDealNotice("");
+
+    const cleanTier = dealTierInput.trim() || null;
+    const sponsoredAtIso = dealDateInput
+      ? new Date(`${dealDateInput}T12:00:00Z`).toISOString()
+      : null;
+
+    const { error: rpcError } = await supabase.rpc(
+      "update_sponsor_deal_financials",
+      {
+        p_sponsor_id: editingSponsor.id,
+        p_sponsorship_amount: parsedAmount,
+        p_sponsorship_tier: cleanTier,
+        p_sponsored_at: sponsoredAtIso,
+      }
+    );
+
+    if (rpcError) {
+      const { error: fallbackError } = await supabase
+        .from("sponsors")
+        .update({
+          sponsorship_amount: parsedAmount,
+          sponsorship_tier: cleanTier,
+          sponsored_at: sponsoredAtIso,
+        })
+        .eq("id", editingSponsor.id);
+
+      if (fallbackError) {
+        setDealNotice(
+          fallbackError.message.includes("sponsorship_amount")
+            ? "Run supabase/migrations/202612210001_sponsorship_money_tracking.sql in Supabase SQL Editor first to save sponsorship amounts."
+            : fallbackError.message
+        );
+        setSavingDeal(false);
+        return;
+      }
+    }
+
+    setSavingDeal(false);
+    setEditingSponsor(null);
+    await loadAnalytics();
+  }
+
+  function handleExportSponsoredCsv() {
+    const csv = buildSponsoredCsvContent(sponsoredCompanyRows);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.setAttribute("download", `sponsored-companies-${datePreset}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }
 
   async function logout() {
     await supabase.auth.signOut();
@@ -864,9 +1082,28 @@ export default function AdminAnalyticsPage() {
         {/* KPI Cards */}
         <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <StatCard
-            title="Registered Employees"
-            value={kpis.totalEmployees}
-            subtitle="Active employee accounts"
+            title="Total Money Raised"
+            value={formatINR(totalMoneyRaised)}
+            subtitle={`${sponsoredInPeriod.length} sponsored · Avg ${formatINR(avgDealSize)}`}
+            accent="text-emerald-300"
+          />
+          <StatCard
+            title="Active Pipeline Value"
+            value={formatINR(pipelineExpectedValue)}
+            subtitle={`${ongoingDealRows.length} ongoing deals`}
+            accent="text-amber-300"
+          />
+          <StatCard
+            title="Emails Sent Today"
+            value={`${dailyStats.sent_today} / ${dailyStats.daily_max_limit}`}
+            subtitle={`${dailyStats.remaining_today} remaining · Target ${dailyStats.daily_min_target}–${dailyStats.daily_max_limit}`}
+            accent="text-sky-300"
+          />
+          <StatCard
+            title="Successfully Closed"
+            value={kpis.successfullyClosedSponsors}
+            subtitle={`Confirmed: ${sponsoredInPeriod.length} · Registered: ${kpis.totalEmployees} staff`}
+            accent="text-green-400"
           />
           <StatCard
             title="Discovered Sponsors"
@@ -876,38 +1113,55 @@ export default function AdminAnalyticsPage() {
           <StatCard
             title="Claimed & Assigned"
             value={kpis.assignedSponsors}
-            subtitle="Exclusively owned sponsors"
+            subtitle={`Pending claims: ${kpis.pendingClaims} (Approved ${kpis.approvedClaims})`}
             accent="text-purple-300"
-          />
-          <StatCard
-            title="Pending Claim Requests"
-            value={kpis.pendingClaims}
-            subtitle={`Approved: ${kpis.approvedClaims} · Rejected: ${kpis.rejectedClaims}`}
-            accent="text-amber-300"
           />
           <StatCard
             title="Interested Sponsors"
             value={kpis.interestedSponsors}
-            subtitle="Marked interested"
+            subtitle={`Meetings scheduled: ${upcomingMeetingsTotal}`}
             accent="text-emerald-300"
           />
           <StatCard
-            title="Declined Sponsors"
-            value={kpis.declinedSponsors}
-            subtitle="Declined / Lost"
-            accent="text-red-300"
-          />
-          <StatCard
-            title="In Progress"
-            value={kpis.inProgressSponsors}
-            subtitle="Contacted, Interested, Meeting, Negotiation"
+            title="In Progress / Declined"
+            value={`${kpis.inProgressSponsors} / ${kpis.declinedSponsors}`}
+            subtitle="Active outreach vs Declined / Lost"
             accent="text-sky-300"
           />
-          <StatCard
-            title="Successfully Closed"
-            value={kpis.successfullyClosedSponsors}
-            subtitle="Confirmed sponsorship deals"
-            accent="text-green-400"
+        </div>
+
+        {/* Money Raised, Daily Capacity & Follow-up Impact */}
+        <div className="mt-8 grid gap-6 lg:grid-cols-2">
+          <MoneyRaisedChart
+            data={moneyRaisedSeries}
+            totalRaised={totalMoneyRaised}
+            sponsoredCount={sponsoredInPeriod.length}
+          />
+          <OutreachCapacityPanel
+            dailyStats={dailyStats}
+            followupRows={followupEffectiveness}
+            emailsSentInRange={filteredEmails.length}
+          />
+        </div>
+
+        {/* Companies That Sponsored Over Selected Time Period */}
+        <div className="mt-8">
+          <SponsoredCompaniesPanel
+            rows={sponsoredCompanyRows}
+            totalRaised={totalMoneyRaised}
+            dateLabel={datePresetLabel}
+            onEditDeal={openEditDealModal}
+            onExportCsv={handleExportSponsoredCsv}
+          />
+        </div>
+
+        {/* Status of Ongoing Sponsorships */}
+        <div className="mt-8">
+          <OngoingOperationsPanel
+            ongoingDeals={ongoingDealRows}
+            pendingApprovalsCount={pendingApprovalsTotal}
+            upcomingMeetingsCount={upcomingMeetingsTotal}
+            onEditDeal={openEditDealModal}
           />
         </div>
 
@@ -1071,6 +1325,7 @@ export default function AdminAnalyticsPage() {
                     <th className="py-3 px-3">Interested</th>
                     <th className="py-3 px-3">Closed</th>
                     <th className="py-3 px-3">Declined</th>
+                    <th className="py-3 px-3 text-right">Money Raised</th>
                     <th className="py-3 pl-3">Close Rate</th>
                   </tr>
                 </thead>
@@ -1105,6 +1360,9 @@ export default function AdminAnalyticsPage() {
                         </td>
                         <td className="py-3 px-3 text-red-300">
                           {row.declined}
+                        </td>
+                        <td className="py-3 px-3 text-right font-semibold text-emerald-300">
+                          {formatINR(row.moneyRaised)}
                         </td>
                         <td className="py-3 pl-3 text-gray-300">{rate}%</td>
                       </tr>
@@ -1182,6 +1440,102 @@ export default function AdminAnalyticsPage() {
             </div>
           )}
         </div>
+
+        {/* Deal Financials Modal */}
+        {editingSponsor && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+            <div className="w-full max-w-md rounded-2xl border border-white/15 bg-[#181818] p-6 shadow-2xl">
+              <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
+                <div>
+                  <p className="text-[11px] font-semibold tracking-widest text-[#E15A50]">
+                    SPONSORSHIP FINANCIALS
+                  </p>
+                  <h2 className="mt-1 text-lg font-bold text-white">
+                    {editingSponsor.company_name}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingSponsor(null)}
+                  className="rounded-md border border-white/15 px-3 py-1 text-xs text-white/75 hover:border-[#B7352D]"
+                >
+                  Close
+                </button>
+              </div>
+
+              <form onSubmit={saveDealFinancials} className="mt-5 space-y-4">
+                {dealNotice && (
+                  <p className="rounded-md border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+                    {dealNotice}
+                  </p>
+                )}
+
+                <div>
+                  <label className="mb-1.5 block text-xs text-white/70">
+                    Sponsorship Amount Raised (INR) *
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    required
+                    value={dealAmountInput}
+                    onChange={(e) => setDealAmountInput(e.target.value)}
+                    placeholder="e.g. 50000"
+                    className="w-full rounded-md border border-white/15 bg-[#111] p-2.5 text-sm text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block text-xs text-white/70">
+                    Sponsorship Tier
+                  </label>
+                  <select
+                    value={dealTierInput}
+                    onChange={(e) => setDealTierInput(e.target.value)}
+                    className="w-full rounded-md border border-white/15 bg-[#111] p-2.5 text-sm text-white"
+                  >
+                    <option value="Title">Title</option>
+                    <option value="Platinum">Platinum</option>
+                    <option value="Gold">Gold</option>
+                    <option value="Silver">Silver</option>
+                    <option value="Custom">Custom</option>
+                    <option value="In-Kind">In-Kind</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block text-xs text-white/70">
+                    Sponsored / Committed Date
+                  </label>
+                  <input
+                    type="date"
+                    value={dealDateInput}
+                    onChange={(e) => setDealDateInput(e.target.value)}
+                    className="w-full rounded-md border border-white/15 bg-[#111] p-2.5 text-sm text-white"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-3 border-t border-white/10 pt-4">
+                  <button
+                    type="button"
+                    onClick={() => setEditingSponsor(null)}
+                    className="rounded-md border border-white/20 px-4 py-2 text-xs text-white/80 hover:bg-white/10"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingDeal}
+                    className="rounded-md bg-[#B7352D] px-5 py-2 text-xs font-semibold text-white hover:bg-[#8F2926] disabled:opacity-50"
+                  >
+                    {savingDeal ? "Saving..." : "Save Deal Amount"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
       </section>
       </div>
     </main>
@@ -1195,14 +1549,14 @@ function StatCard({
   accent = "text-white",
 }: {
   title: string;
-  value: number;
+  value: number | string;
   subtitle: string;
   accent?: string;
 }) {
   return (
     <div className="rounded-xl border border-white/10 bg-[#181818] p-5">
       <p className="text-xs font-medium text-gray-400">{title}</p>
-      <p className={`mt-2 text-3xl font-bold ${accent}`}>{value}</p>
+      <p className={`mt-2 text-2xl font-bold md:text-3xl ${accent}`}>{value}</p>
       <p className="mt-1.5 text-xs text-gray-500">{subtitle}</p>
     </div>
   );
