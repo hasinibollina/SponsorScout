@@ -9,10 +9,9 @@ import {
   FollowupEffectivenessRow,
   GrowthSeriesPoint,
   IndustryConversionRow,
-  MoneyRaisedPoint,
   OngoingDealRow,
   SponsoredCompanyRow,
-  formatINR,
+  SponsoredPeriodPoint,
 } from "../lib/adminAnalytics";
 import { DailyOutreachStats } from "../lib/outreachStats";
 
@@ -438,26 +437,24 @@ export function IndustryConversionTable({
   );
 }
 
-export function MoneyRaisedChart({
+export function SponsoredOverTimeChart({
   data,
-  totalRaised,
-  sponsoredCount,
+  totalSponsored,
 }: {
-  data: MoneyRaisedPoint[];
-  totalRaised: number;
-  sponsoredCount: number;
+  data: SponsoredPeriodPoint[];
+  totalSponsored: number;
 }) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const width = 560;
   const height = 210;
-  const padX = 52;
+  const padX = 44;
   const padTop = 20;
   const padBottom = 34;
   const chartW = width - padX * 2;
   const chartH = height - padTop - padBottom;
 
-  const maxAmount = Math.max(1000, ...data.map((d) => d.amount));
+  const maxCount = Math.max(4, ...data.map((d) => d.sponsorCount));
   const barSlot = data.length > 0 ? chartW / data.length : chartW;
   const barWidth = Math.min(46, barSlot * 0.54);
 
@@ -469,20 +466,20 @@ export function MoneyRaisedChart({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="text-[11px] font-semibold tracking-widest text-emerald-300">
-            SPONSORSHIP REVENUE
+            SPONSORSHIP VELOCITY
           </p>
           <h2 className="mt-1 text-lg font-semibold text-white">
-            Money Raised Over Time Period
+            Companies Sponsored Over Time
           </h2>
           <p className="text-xs text-gray-400">
             {activeBucket
-              ? `${activeBucket.label}: ${formatINR(activeBucket.amount)} (${activeBucket.sponsorCount} sponsors)`
-              : `${sponsoredCount} confirmed sponsor(s) contributing ${formatINR(totalRaised)}`}
+              ? `${activeBucket.label}: ${activeBucket.sponsorCount} confirmed sponsor(s)`
+              : `${totalSponsored} confirmed sponsor(s) in selected period`}
           </p>
         </div>
 
         <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-emerald-300">
-          {formatINR(totalRaised)}
+          {totalSponsored} Sponsored
         </span>
       </div>
 
@@ -490,13 +487,7 @@ export function MoneyRaisedChart({
         <svg viewBox={`0 0 ${width} ${height}`} className="h-52 w-full min-w-[360px]">
           {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
             const y = padTop + chartH * (1 - frac);
-            const val = Math.round(maxAmount * frac);
-            const label =
-              val >= 100000
-                ? `₹${(val / 100000).toFixed(1)}L`
-                : val >= 1000
-                  ? `₹${Math.round(val / 1000)}k`
-                  : `₹${val}`;
+            const val = Math.round(maxCount * frac);
             return (
               <g key={frac}>
                 <line
@@ -514,7 +505,7 @@ export function MoneyRaisedChart({
                   fill="rgba(255,255,255,0.45)"
                   fontSize="10"
                 >
-                  {label}
+                  {val}
                 </text>
               </g>
             );
@@ -523,7 +514,9 @@ export function MoneyRaisedChart({
           {data.map((d, i) => {
             const x = padX + i * barSlot + (barSlot - barWidth) / 2;
             const barH =
-              d.amount > 0 ? Math.max((d.amount / maxAmount) * chartH, 6) : 3;
+              d.sponsorCount > 0
+                ? Math.max((d.sponsorCount / maxCount) * chartH, 6)
+                : 3;
             const y = padTop + chartH - barH;
             const isHovered = hoverIdx === i;
 
@@ -541,7 +534,7 @@ export function MoneyRaisedChart({
                   height={barH}
                   rx="6"
                   fill={
-                    d.amount > 0
+                    d.sponsorCount > 0
                       ? isHovered
                         ? "#6ee7b7"
                         : "#10b981"
@@ -672,13 +665,11 @@ export function OutreachCapacityPanel({
 
 export function SponsoredCompaniesPanel({
   rows,
-  totalRaised,
   dateLabel,
   onEditDeal,
   onExportCsv,
 }: {
   rows: SponsoredCompanyRow[];
-  totalRaised: number;
   dateLabel: string;
   onEditDeal: (sponsorId: string) => void;
   onExportCsv: () => void;
@@ -694,12 +685,8 @@ export function SponsoredCompaniesPanel({
             Companies That Sponsored ({dateLabel})
           </h2>
           <p className="mt-1 text-xs text-gray-400">
-            Confirmed sponsors &amp; money raised during the selected time
-            period ({rows.length} companies · Total:{" "}
-            <span className="font-semibold text-emerald-300">
-              {formatINR(totalRaised)}
-            </span>
-            ).
+            Confirmed sponsors, sponsorship tier or in-kind support, and closing
+            dates during the selected time period ({rows.length} companies).
           </p>
         </div>
 
@@ -720,12 +707,12 @@ export function SponsoredCompaniesPanel({
         </div>
       ) : (
         <div className="mt-5 overflow-x-auto">
-          <table className="w-full min-w-[760px] text-left text-xs">
+          <table className="w-full min-w-[700px] text-left text-xs">
             <thead>
               <tr className="border-b border-white/10 text-[11px] uppercase tracking-wider text-gray-400">
                 <th className="py-2.5 pr-3">Company</th>
-                <th className="py-2.5 px-2">Tier &amp; Status</th>
-                <th className="py-2.5 px-2 text-right">Money Raised</th>
+                <th className="py-2.5 px-2">Tier / Contribution</th>
+                <th className="py-2.5 px-2">Status</th>
                 <th className="py-2.5 px-2">Sponsored Date</th>
                 <th className="py-2.5 px-2">Employee</th>
                 <th className="py-2.5 px-2 text-center">Follow-ups</th>
@@ -743,13 +730,8 @@ export function SponsoredCompaniesPanel({
                     <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
                       {row.tier}
                     </span>
-                    <p className="mt-1 text-[11px] text-gray-400">
-                      {row.statusLabel}
-                    </p>
                   </td>
-                  <td className="py-3 px-2 text-right font-bold text-emerald-300">
-                    {row.amount > 0 ? formatINR(row.amount) : "Amount not set"}
-                  </td>
+                  <td className="py-3 px-2 text-gray-300">{row.statusLabel}</td>
                   <td className="py-3 px-2 text-gray-300">
                     {new Date(row.sponsoredAt).toLocaleDateString()}
                   </td>
@@ -763,7 +745,7 @@ export function SponsoredCompaniesPanel({
                       onClick={() => onEditDeal(row.id)}
                       className="rounded-md border border-[#B7352D]/60 px-2.5 py-1 text-[11px] font-semibold text-[#E15A50] hover:bg-[#B7352D] hover:text-white"
                     >
-                      {row.amount > 0 ? "Edit Amount" : "Record Amount"}
+                      Edit Details
                     </button>
                   </td>
                 </tr>
@@ -780,12 +762,10 @@ export function OngoingOperationsPanel({
   ongoingDeals,
   pendingApprovalsCount,
   upcomingMeetingsCount,
-  onEditDeal,
 }: {
   ongoingDeals: OngoingDealRow[];
   pendingApprovalsCount: number;
   upcomingMeetingsCount: number;
-  onEditDeal: (sponsorId: string) => void;
 }) {
   const [filterTab, setFilterTab] = useState<
     "all" | "outreach" | "interested" | "meetings_negotiation"
@@ -876,16 +856,14 @@ export function OngoingOperationsPanel({
         </p>
       ) : (
         <div className="mt-4 overflow-x-auto">
-          <table className="w-full min-w-[740px] text-left text-xs">
+          <table className="w-full min-w-[640px] text-left text-xs">
             <thead>
               <tr className="border-b border-white/10 text-[11px] uppercase tracking-wider text-gray-400">
                 <th className="py-2.5 pr-3">Sponsor</th>
                 <th className="py-2.5 px-2">Current Status</th>
                 <th className="py-2.5 px-2">Owner</th>
                 <th className="py-2.5 px-2 text-center">Follow-ups</th>
-                <th className="py-2.5 px-2 text-right">Expected Deal</th>
-                <th className="py-2.5 px-2">Last Activity</th>
-                <th className="py-2.5 pl-2 text-right">Deal Info</th>
+                <th className="py-2.5 pl-2 text-right">Last Activity</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/10">
@@ -909,22 +887,8 @@ export function OngoingOperationsPanel({
                   <td className="py-3 px-2 text-center text-gray-300">
                     {deal.followupsUsed} / 2
                   </td>
-                  <td className="py-3 px-2 text-right text-gray-200">
-                    {deal.expectedAmount > 0
-                      ? formatINR(deal.expectedAmount)
-                      : "—"}
-                  </td>
-                  <td className="py-3 px-2 text-gray-400">
+                  <td className="py-3 pl-2 text-right text-gray-400">
                     {new Date(deal.lastActivityAt).toLocaleDateString()}
-                  </td>
-                  <td className="py-3 pl-2 text-right">
-                    <button
-                      type="button"
-                      onClick={() => onEditDeal(deal.id)}
-                      className="rounded-md border border-white/15 px-2.5 py-1 text-[11px] text-white/80 hover:border-[#B7352D]"
-                    >
-                      Set Value
-                    </button>
                   </td>
                 </tr>
               ))}

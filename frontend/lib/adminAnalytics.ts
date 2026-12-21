@@ -19,7 +19,6 @@ export type AdminSponsorRow = {
   last_contacted_at?: string | null;
   response_notes?: string | null;
   responded_at?: string | null;
-  sponsorship_amount?: number | string | null;
   sponsorship_tier?: string | null;
   sponsored_at?: string | null;
   created_at: string;
@@ -389,9 +388,8 @@ export function buildIndustryBreakdown(
     .sort((a, b) => b.sponsors - a.sponsors || b.conversionPct - a.conversionPct);
 }
 
-export type MoneyRaisedPoint = {
+export type SponsoredPeriodPoint = {
   label: string;
-  amount: number;
   sponsorCount: number;
 };
 
@@ -402,7 +400,6 @@ export type SponsoredCompanyRow = {
   status: string;
   statusLabel: string;
   tier: string;
-  amount: number;
   sponsoredAt: string;
   ownerId: string | null;
   ownerName: string;
@@ -420,7 +417,6 @@ export type OngoingDealRow = {
   ownerName: string;
   hasPendingClaim: boolean;
   followupsUsed: number;
-  expectedAmount: number;
   lastActivityAt: string;
 };
 
@@ -431,22 +427,6 @@ export type FollowupEffectivenessRow = {
   positiveCount: number;
   conversionPct: number;
 };
-
-export function parseSponsorAmount(
-  raw: number | string | null | undefined
-): number {
-  if (raw === null || raw === undefined || raw === "") return 0;
-  const num = Number(raw);
-  return Number.isFinite(num) && num >= 0 ? num : 0;
-}
-
-export function formatINR(amount: number): string {
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    maximumFractionDigits: 0,
-  }).format(Number.isFinite(amount) ? amount : 0);
-}
 
 export function getEffectiveSponsoredDate(sponsor: AdminSponsorRow): string {
   return (
@@ -461,10 +441,10 @@ export function isSponsoredDealStatus(status: string): boolean {
   return status === "ready_to_sponsor" || status === "successfully_closed";
 }
 
-export function buildMoneyRaisedSeries(
+export function buildSponsoredPeriodSeries(
   sponsoredSponsors: AdminSponsorRow[],
   nowMs: number
-): MoneyRaisedPoint[] {
+): SponsoredPeriodPoint[] {
   const timestamps = sponsoredSponsors.map((s) =>
     new Date(getEffectiveSponsoredDate(s)).getTime()
   );
@@ -476,14 +456,8 @@ export function buildMoneyRaisedSeries(
       return ts >= b.start && ts < b.end;
     });
 
-    const amount = matches.reduce(
-      (sum, s) => sum + parseSponsorAmount(s.sponsorship_amount),
-      0
-    );
-
     return {
       label: b.label,
-      amount,
       sponsorCount: matches.length,
     };
   });
@@ -507,7 +481,6 @@ export function buildSponsoredCompanyRows(
         status: s.status,
         statusLabel: STATUS_LABELS[s.status] || s.status.replaceAll("_", " "),
         tier: (s.sponsorship_tier || "").trim() || "Standard",
-        amount: parseSponsorAmount(s.sponsorship_amount),
         sponsoredAt: getEffectiveSponsoredDate(s),
         ownerId,
         ownerName,
@@ -552,7 +525,6 @@ export function buildOngoingDealRows(
         ownerName,
         hasPendingClaim,
         followupsUsed: Math.max(Number(s.followup_count ?? 0), 0),
-        expectedAmount: parseSponsorAmount(s.sponsorship_amount),
         lastActivityAt:
           s.last_contacted_at || s.responded_at || s.updated_at || s.created_at,
       };
@@ -609,8 +581,7 @@ export function buildSponsoredCsvContent(rows: SponsoredCompanyRow[]): string {
     "Company Name",
     "Industry",
     "Status",
-    "Sponsorship Tier",
-    "Amount Raised (INR)",
+    "Sponsorship Tier / Type",
     "Sponsored Date",
     "Assigned Employee",
     "Follow-ups Used",
@@ -628,7 +599,6 @@ export function buildSponsoredCsvContent(rows: SponsoredCompanyRow[]): string {
         r.industry,
         r.statusLabel,
         r.tier,
-        r.amount,
         r.sponsoredAt,
         r.ownerName,
         `${r.followupsUsed}/2`,

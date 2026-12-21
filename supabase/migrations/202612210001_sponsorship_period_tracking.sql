@@ -1,18 +1,10 @@
--- Migration: Track Sponsorship Money Raised, Tier, and Sponsored Date on public.sponsors
+-- Migration: Track Sponsored Date & Sponsorship Tier / Contribution on public.sponsors
 -- Reuses existing public.sponsors table, RLS policies, and audit_logs without modifying follow-up or daily email limits.
 
--- 1. Add financial tracking columns to public.sponsors
+-- 1. Add period and tier/contribution tracking columns to public.sponsors
 alter table public.sponsors
-  add column if not exists sponsorship_amount numeric(12, 2) not null default 0,
   add column if not exists sponsorship_tier text,
   add column if not exists sponsored_at timestamptz;
-
-alter table public.sponsors
-  drop constraint if exists sponsors_sponsorship_amount_check;
-
-alter table public.sponsors
-  add constraint sponsors_sponsorship_amount_check
-  check (sponsorship_amount >= 0);
 
 create index if not exists idx_sponsors_sponsored_at
 on public.sponsors (sponsored_at desc)
@@ -44,10 +36,9 @@ set sponsored_at = coalesce(sponsored_at, responded_at, updated_at, created_at)
 where status in ('ready_to_sponsor', 'successfully_closed')
   and sponsored_at is null;
 
--- 3. Secure RPC for Admin or assigned employee to record sponsorship deal amount, tier, and date
-create or replace function public.update_sponsor_deal_financials(
+-- 3. Secure RPC for Admin or assigned employee to record sponsorship tier/contribution and date
+create or replace function public.update_sponsor_deal_details(
   p_sponsor_id uuid,
-  p_sponsorship_amount numeric,
   p_sponsorship_tier text default null,
   p_sponsored_at timestamptz default null
 )
@@ -61,18 +52,11 @@ declare
   v_is_admin boolean := public.is_admin();
   v_sponsor public.sponsors%rowtype;
   v_clean_tier text := nullif(trim(coalesce(p_sponsorship_tier, '')), '');
-  v_effective_amount numeric(12, 2);
   v_effective_sponsored_at timestamptz;
 begin
   if v_actor_id is null then
     raise exception 'Authentication required.';
   end if;
-
-  if p_sponsorship_amount is null or p_sponsorship_amount < 0 then
-    raise exception 'Sponsorship amount must be zero or greater.';
-  end if;
-
-  v_effective_amount := round(p_sponsorship_amount, 2);
 
   select *
   into v_sponsor
@@ -85,7 +69,7 @@ begin
   end if;
 
   if not v_is_admin and v_sponsor.assigned_employee_id is distinct from v_actor_id then
-    raise exception 'Only the assigned employee or an Admin can update deal financials.';
+    raise exception 'Only the assigned employee or an Admin can update sponsorship details.';
   end if;
 
   v_effective_sponsored_at := coalesce(
@@ -99,8 +83,7 @@ begin
   );
 
   update public.sponsors
-  set sponsorship_amount = v_effective_amount,
-      sponsorship_tier = v_clean_tier,
+  set sponsorship_tier = v_clean_tier,
       sponsored_at = v_effective_sponsored_at,
       updated_at = now()
   where id = p_sponsor_id;
@@ -109,10 +92,9 @@ begin
   values (
     v_actor_id,
     p_sponsor_id,
-    'update_sponsor_deal_financials',
+    'update_sponsor_deal_details',
     jsonb_build_object(
-      'previous_amount', v_sponsor.sponsorship_amount,
-      'new_amount', v_effective_amount,
+      'previous_tier', v_sponsor.sponsorship_tier,
       'sponsorship_tier', v_clean_tier,
       'sponsored_at', v_effective_sponsored_at
     )
@@ -120,13 +102,12 @@ begin
 
   return jsonb_build_object(
     'sponsor_id', p_sponsor_id,
-    'sponsorship_amount', v_effective_amount,
     'sponsorship_tier', v_clean_tier,
     'sponsored_at', v_effective_sponsored_at
   );
 end;
 $$;
 
-grant execute on function public.update_sponsor_deal_financials(uuid, numeric, text, timestamptz) to authenticated;
+grant execute on function public.update_sponsor_deal_details(uuid, text, timestamptz) to authenticated;
 
 notify pgrst, 'reload schema';

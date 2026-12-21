@@ -22,16 +22,14 @@ import {
   buildFollowupEffectiveness,
   buildGrowthSeries,
   buildIndustryBreakdown,
-  buildMoneyRaisedSeries,
   buildOngoingDealRows,
   buildOperationsSeries,
   buildSponsoredCompanyRows,
   buildSponsoredCsvContent,
-  formatINR,
+  buildSponsoredPeriodSeries,
   getEffectiveSponsoredDate,
   isSponsoredDealStatus,
   mergeSentEmailsWithApprovals,
-  parseSponsorAmount,
 } from "../../../lib/adminAnalytics";
 import {
   DailyOutreachStats,
@@ -42,11 +40,11 @@ import {
   DealFunnelPanel,
   GrowthTrendChart,
   IndustryConversionTable,
-  MoneyRaisedChart,
   OngoingOperationsPanel,
   OutreachCapacityPanel,
   OutreachMeetingsChart,
   SponsoredCompaniesPanel,
+  SponsoredOverTimeChart,
 } from "../../../components/AdminAnalyticsPanels";
 
 type ProfileRow = {
@@ -111,7 +109,6 @@ export default function AdminAnalyticsPage() {
   const [clientNowMs, setClientNowMs] = useState<number>(0);
 
   const [editingSponsor, setEditingSponsor] = useState<SponsorRow | null>(null);
-  const [dealAmountInput, setDealAmountInput] = useState("");
   const [dealTierInput, setDealTierInput] = useState("Gold");
   const [dealDateInput, setDealDateInput] = useState("");
   const [savingDeal, setSavingDeal] = useState(false);
@@ -545,9 +542,6 @@ export default function AdminAnalyticsPage() {
       const empDeclined = empSponsors.filter(
         (s) => s.status === "declined"
       ).length;
-      const empMoneyRaised = empSponsors
-        .filter((s) => isSponsoredDealStatus(s.status))
-        .reduce((sum, s) => sum + parseSponsorAmount(s.sponsorship_amount), 0);
 
       return {
         id: emp.id,
@@ -559,7 +553,6 @@ export default function AdminAnalyticsPage() {
         interested: empInterested,
         closed: empClosed,
         declined: empDeclined,
-        moneyRaised: empMoneyRaised,
       };
     });
   }, [
@@ -667,33 +660,8 @@ export default function AdminAnalyticsPage() {
     pendingClaimSponsorIds,
   ]);
 
-  const totalMoneyRaised = useMemo(
-    () =>
-      sponsoredInPeriod.reduce(
-        (sum, s) => sum + parseSponsorAmount(s.sponsorship_amount),
-        0
-      ),
-    [sponsoredInPeriod]
-  );
-
-  const avgDealSize = useMemo(
-    () =>
-      sponsoredInPeriod.length > 0
-        ? Math.round(totalMoneyRaised / sponsoredInPeriod.length)
-        : 0,
-    [totalMoneyRaised, sponsoredInPeriod.length]
-  );
-
-  const pipelineExpectedValue = useMemo(
-    () =>
-      filteredSponsors
-        .filter((s) => !isSponsoredDealStatus(s.status) && s.status !== "declined")
-        .reduce((sum, s) => sum + parseSponsorAmount(s.sponsorship_amount), 0),
-    [filteredSponsors]
-  );
-
-  const moneyRaisedSeries = useMemo(
-    () => buildMoneyRaisedSeries(sponsoredInPeriod, clientNowMs),
+  const sponsoredSeries = useMemo(
+    () => buildSponsoredPeriodSeries(sponsoredInPeriod, clientNowMs),
     [sponsoredInPeriod, clientNowMs]
   );
 
@@ -744,11 +712,6 @@ export default function AdminAnalyticsPage() {
     const sp = sponsors.find((s) => s.id === sponsorId);
     if (!sp) return;
     setEditingSponsor(sp);
-    setDealAmountInput(
-      sp.sponsorship_amount !== undefined && sp.sponsorship_amount !== null
-        ? String(sp.sponsorship_amount)
-        : "0"
-    );
     setDealTierInput(sp.sponsorship_tier || "Gold");
     const effective = getEffectiveSponsoredDate(sp);
     setDealDateInput(effective ? effective.slice(0, 10) : "");
@@ -759,12 +722,6 @@ export default function AdminAnalyticsPage() {
     e.preventDefault();
     if (!editingSponsor) return;
 
-    const parsedAmount = Number(dealAmountInput);
-    if (!Number.isFinite(parsedAmount) || parsedAmount < 0) {
-      setDealNotice("Please enter a valid non-negative sponsorship amount.");
-      return;
-    }
-
     setSavingDeal(true);
     setDealNotice("");
 
@@ -774,10 +731,9 @@ export default function AdminAnalyticsPage() {
       : null;
 
     const { error: rpcError } = await supabase.rpc(
-      "update_sponsor_deal_financials",
+      "update_sponsor_deal_details",
       {
         p_sponsor_id: editingSponsor.id,
-        p_sponsorship_amount: parsedAmount,
         p_sponsorship_tier: cleanTier,
         p_sponsored_at: sponsoredAtIso,
       }
@@ -787,7 +743,6 @@ export default function AdminAnalyticsPage() {
       const { error: fallbackError } = await supabase
         .from("sponsors")
         .update({
-          sponsorship_amount: parsedAmount,
           sponsorship_tier: cleanTier,
           sponsored_at: sponsoredAtIso,
         })
@@ -795,8 +750,9 @@ export default function AdminAnalyticsPage() {
 
       if (fallbackError) {
         setDealNotice(
-          fallbackError.message.includes("sponsorship_amount")
-            ? "Run supabase/migrations/202612210001_sponsorship_money_tracking.sql in Supabase SQL Editor first to save sponsorship amounts."
+          fallbackError.message.includes("sponsorship_tier") ||
+            fallbackError.message.includes("sponsored_at")
+            ? "Run supabase/migrations/202612210001_sponsorship_period_tracking.sql in Supabase SQL Editor first to save sponsorship details."
             : fallbackError.message
         );
         setSavingDeal(false);
@@ -1082,15 +1038,15 @@ export default function AdminAnalyticsPage() {
         {/* KPI Cards */}
         <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <StatCard
-            title="Total Money Raised"
-            value={formatINR(totalMoneyRaised)}
-            subtitle={`${sponsoredInPeriod.length} sponsored · Avg ${formatINR(avgDealSize)}`}
+            title="Sponsored in Period"
+            value={sponsoredInPeriod.length}
+            subtitle={`Time filter: ${datePresetLabel}`}
             accent="text-emerald-300"
           />
           <StatCard
-            title="Active Pipeline Value"
-            value={formatINR(pipelineExpectedValue)}
-            subtitle={`${ongoingDealRows.length} ongoing deals`}
+            title="Ongoing Sponsorships"
+            value={ongoingDealRows.length}
+            subtitle={`${upcomingMeetingsTotal} meeting(s) scheduled`}
             accent="text-amber-300"
           />
           <StatCard
@@ -1102,7 +1058,7 @@ export default function AdminAnalyticsPage() {
           <StatCard
             title="Successfully Closed"
             value={kpis.successfullyClosedSponsors}
-            subtitle={`Confirmed: ${sponsoredInPeriod.length} · Registered: ${kpis.totalEmployees} staff`}
+            subtitle={`Registered staff: ${kpis.totalEmployees}`}
             accent="text-green-400"
           />
           <StatCard
@@ -1119,7 +1075,7 @@ export default function AdminAnalyticsPage() {
           <StatCard
             title="Interested Sponsors"
             value={kpis.interestedSponsors}
-            subtitle={`Meetings scheduled: ${upcomingMeetingsTotal}`}
+            subtitle={`Pending approvals: ${pendingApprovalsTotal}`}
             accent="text-emerald-300"
           />
           <StatCard
@@ -1130,12 +1086,11 @@ export default function AdminAnalyticsPage() {
           />
         </div>
 
-        {/* Money Raised, Daily Capacity & Follow-up Impact */}
+        {/* Sponsorship Velocity, Daily Capacity & Follow-up Impact */}
         <div className="mt-8 grid gap-6 lg:grid-cols-2">
-          <MoneyRaisedChart
-            data={moneyRaisedSeries}
-            totalRaised={totalMoneyRaised}
-            sponsoredCount={sponsoredInPeriod.length}
+          <SponsoredOverTimeChart
+            data={sponsoredSeries}
+            totalSponsored={sponsoredInPeriod.length}
           />
           <OutreachCapacityPanel
             dailyStats={dailyStats}
@@ -1148,7 +1103,6 @@ export default function AdminAnalyticsPage() {
         <div className="mt-8">
           <SponsoredCompaniesPanel
             rows={sponsoredCompanyRows}
-            totalRaised={totalMoneyRaised}
             dateLabel={datePresetLabel}
             onEditDeal={openEditDealModal}
             onExportCsv={handleExportSponsoredCsv}
@@ -1161,7 +1115,6 @@ export default function AdminAnalyticsPage() {
             ongoingDeals={ongoingDealRows}
             pendingApprovalsCount={pendingApprovalsTotal}
             upcomingMeetingsCount={upcomingMeetingsTotal}
-            onEditDeal={openEditDealModal}
           />
         </div>
 
@@ -1325,7 +1278,6 @@ export default function AdminAnalyticsPage() {
                     <th className="py-3 px-3">Interested</th>
                     <th className="py-3 px-3">Closed</th>
                     <th className="py-3 px-3">Declined</th>
-                    <th className="py-3 px-3 text-right">Money Raised</th>
                     <th className="py-3 pl-3">Close Rate</th>
                   </tr>
                 </thead>
@@ -1360,9 +1312,6 @@ export default function AdminAnalyticsPage() {
                         </td>
                         <td className="py-3 px-3 text-red-300">
                           {row.declined}
-                        </td>
-                        <td className="py-3 px-3 text-right font-semibold text-emerald-300">
-                          {formatINR(row.moneyRaised)}
                         </td>
                         <td className="py-3 pl-3 text-gray-300">{rate}%</td>
                       </tr>
@@ -1441,14 +1390,14 @@ export default function AdminAnalyticsPage() {
           )}
         </div>
 
-        {/* Deal Financials Modal */}
+        {/* Sponsorship Details Modal */}
         {editingSponsor && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
             <div className="w-full max-w-md rounded-2xl border border-white/15 bg-[#181818] p-6 shadow-2xl">
               <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
                 <div>
                   <p className="text-[11px] font-semibold tracking-widest text-[#E15A50]">
-                    SPONSORSHIP FINANCIALS
+                    SPONSORSHIP DETAILS
                   </p>
                   <h2 className="mt-1 text-lg font-bold text-white">
                     {editingSponsor.company_name}
@@ -1472,23 +1421,7 @@ export default function AdminAnalyticsPage() {
 
                 <div>
                   <label className="mb-1.5 block text-xs text-white/70">
-                    Sponsorship Amount Raised (INR) *
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    required
-                    value={dealAmountInput}
-                    onChange={(e) => setDealAmountInput(e.target.value)}
-                    placeholder="e.g. 50000"
-                    className="w-full rounded-md border border-white/15 bg-[#111] p-2.5 text-sm text-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1.5 block text-xs text-white/70">
-                    Sponsorship Tier
+                    Sponsorship Tier / Contribution Type
                   </label>
                   <select
                     value={dealTierInput}
@@ -1499,8 +1432,10 @@ export default function AdminAnalyticsPage() {
                     <option value="Platinum">Platinum</option>
                     <option value="Gold">Gold</option>
                     <option value="Silver">Silver</option>
+                    <option value="In-Kind / Swag">In-Kind / Swag</option>
+                    <option value="Credits / Perks">Credits / Perks</option>
+                    <option value="Venue / Food">Venue / Food</option>
                     <option value="Custom">Custom</option>
-                    <option value="In-Kind">In-Kind</option>
                   </select>
                 </div>
 
@@ -1529,7 +1464,7 @@ export default function AdminAnalyticsPage() {
                     disabled={savingDeal}
                     className="rounded-md bg-[#B7352D] px-5 py-2 text-xs font-semibold text-white hover:bg-[#8F2926] disabled:opacity-50"
                   >
-                    {savingDeal ? "Saving..." : "Save Deal Amount"}
+                    {savingDeal ? "Saving..." : "Save Details"}
                   </button>
                 </div>
               </form>
