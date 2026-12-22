@@ -1115,15 +1115,15 @@ function AssignedSponsorCard({
               sponsor.verification_level === "verified"
                 ? "border-green-500/40 bg-green-500/10 text-green-300"
                 : sponsor.verification_level === "partially_verified"
-                ? "border-amber-500/40 bg-amber-500/10 text-amber-300"
-                : "border-red-500/40 bg-red-500/10 text-red-300"
+                ? "border-blue-500/40 bg-blue-500/10 text-blue-300"
+                : "border-white/20 bg-white/5 text-white/75"
             }`}
           >
             {sponsor.verification_level === "verified"
-              ? "✓ Verified Information"
+              ? "✓ Verified Sponsorship Evidence"
               : sponsor.verification_level === "partially_verified"
-              ? "◐ Partially Verified Information"
-              : "⚠ Unverified Information"}
+              ? "◐ Source-Backed Profile"
+              : "○ General Fit Match"}
           </span>
 
           <button

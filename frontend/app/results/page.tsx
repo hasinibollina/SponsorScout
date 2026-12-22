@@ -469,22 +469,22 @@ export default function ResultsPage() {
 
     if (level === "verified") {
       return {
-        label: "✓ Verified Information",
+        label: "✓ Verified Sponsorship Evidence",
         className:
           "border-green-500/40 bg-green-500/10 text-green-300",
       };
     }
     if (level === "partially_verified") {
       return {
-        label: "◐ Partially Verified Information",
+        label: "◐ Source-Backed Profile",
         className:
-          "border-amber-500/40 bg-amber-500/10 text-amber-300",
+          "border-blue-500/40 bg-blue-500/10 text-blue-300",
       };
     }
     return {
-      label: "⚠ Unverified Information",
+      label: "○ General Fit Match",
       className:
-        "border-red-500/40 bg-red-500/10 text-red-300",
+        "border-white/20 bg-white/5 text-white/75",
     };
   }
 
@@ -514,7 +514,7 @@ export default function ResultsPage() {
       sponsor.companyName,
       sponsor.industry,
       sponsor.relevanceScore,
-      getVerificationBadge(sponsor).label.replace(/^[✓◐⚠]\s*/, ""),
+      getVerificationBadge(sponsor).label.replace(/^[✓◐⚠○]\s*/, ""),
       sponsor.lastCheckedAt
         ? new Date(sponsor.lastCheckedAt).toISOString()
         : "",
@@ -866,12 +866,6 @@ export default function ResultsPage() {
                     {(sponsor.potentialSupport || []).join(" · ") || "Not specified"}
                   </p>
 
-                  {sponsor.verificationSummary && (
-                    <p className="mt-3 rounded-md border border-white/10 bg-[#111111] px-3 py-2 text-xs text-white/75">
-                      {sponsor.verificationSummary}
-                    </p>
-                  )}
-
                   {/* Evidence & Source Distinction Panel */}
                   <div className="mt-4 rounded-lg border border-white/10 bg-[#111111] p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -946,10 +940,8 @@ export default function ResultsPage() {
                             ))}
                           </ul>
                         ) : (
-                          <p className="mt-2 rounded border border-amber-500/20 bg-amber-500/5 p-2.5 text-xs text-amber-200/85">
-                            No confirmed evidence of previous sponsorships,
-                            partnerships, event support, or CSR activities could
-                            be verified from the retrieved sources.
+                          <p className="mt-2 rounded border border-white/10 bg-[#181818] p-2.5 text-xs text-white/55">
+                            No past sponsorship records found in the retrieved sources.
                           </p>
                         )}
                       </div>
@@ -1030,27 +1022,6 @@ export default function ResultsPage() {
                       <ul className="mt-2 list-disc space-y-1 pl-4 text-xs text-white/75">
                         {sponsor.verifiedFacts.map((fact, idx) => (
                           <li key={idx}>{fact}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {((sponsor.unverifiedFlags &&
-                    sponsor.unverifiedFlags.length > 0) ||
-                    sponsor.websiteVerified === false) && (
-                    <div className="mt-4 rounded-md border border-amber-500/30 bg-amber-500/10 p-3">
-                      <p className="text-xs font-semibold text-amber-300">
-                        UNVERIFIED / INFERRED INFORMATION FLAGGED
-                      </p>
-                      <ul className="mt-2 list-disc space-y-1 pl-4 text-xs text-amber-200/85">
-                        {(sponsor.unverifiedFlags &&
-                        sponsor.unverifiedFlags.length > 0
-                          ? sponsor.unverifiedFlags
-                          : [
-                              "Some details (such as website or sponsorship options) are unverified and must not be presented as confirmed fact.",
-                            ]
-                        ).map((flag, idx) => (
-                          <li key={idx}>{flag}</li>
                         ))}
                       </ul>
                     </div>

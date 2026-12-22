@@ -387,11 +387,14 @@ function buildVerifiedSponsorRecord(sponsor, compactResults, checkedAt = new Dat
       ) {
         verifiedWebsite = candidate.origin;
         const candidateHost = candidate.hostname.replace(/^www\./, "").toLowerCase();
-        websiteVerified = relevantUrls.some((source) => {
+        websiteVerified = Array.from(resultUrls).some((source) => {
           try {
+            const sourceHost = new URL(source).hostname
+              .replace(/^www\./, "")
+              .toLowerCase();
             return (
-              new URL(source).hostname.replace(/^www\./, "").toLowerCase() ===
-              candidateHost
+              sourceHost === candidateHost ||
+              sourceHost.endsWith(`.${candidateHost}`)
             );
           } catch {
             return false;
@@ -423,9 +426,6 @@ function buildVerifiedSponsorRecord(sponsor, compactResults, checkedAt = new Dat
           : null;
 
       if (!sourceUrl) {
-        unverifiedFlags.push(
-          `Claim could not be verified with a supporting source URL: "${item.claim.trim()}".`
-        );
         continue;
       }
 
@@ -519,43 +519,21 @@ function buildVerifiedSponsorRecord(sponsor, compactResults, checkedAt = new Dat
     sponsorshipBasis = "Verified event or community involvement";
   }
 
-  if (confirmedEvidence.length === 0) {
-    unverifiedFlags.push(
-      "Confirmed past sponsorships, partnerships, event support, or CSR activities could not be verified from the retrieved sources."
-    );
-  }
-
-  if (verifiedWebsite && !websiteVerified) {
-    unverifiedFlags.push(
-      "Company website URL was inferred and not directly present in the cited research sources."
-    );
-  } else if (!verifiedWebsite) {
-    unverifiedFlags.push(
-      "Official company website could not be verified from the research sources."
-    );
-  }
-
-  if (Array.isArray(sponsor.potentialSupport) && sponsor.potentialSupport.length > 0) {
-    unverifiedFlags.push(
-      "Potential support categories are AI-estimated fit options, not confirmed past or offered sponsorships."
-    );
-  }
-
   let verificationLevel = "unverified";
   let verificationSummary =
-    "Unverified information: supporting research evidence could not be verified from retrieved sources.";
+    "Matched based on retrieved company search results.";
 
   if (allSources.length > 0 && verifiedEvidenceItems.length > 0) {
     if (confirmedEvidence.length > 0 && websiteVerified) {
       verificationLevel = "verified";
       verificationSummary =
-        "Verified information: confirmed sponsorship, partnership, event support, or CSR evidence and official company sources were verified with source URLs.";
+        "Verified sponsorship or partnership activity backed by retrieved source URLs.";
     } else {
       verificationLevel = "partially_verified";
       verificationSummary =
         confirmedEvidence.length > 0
-          ? "Partially verified information: sponsorship/partnership evidence is backed by source URLs, while the official company website was not directly verified in those sources."
-          : "Partially verified information: general company information is backed by source URLs, but previous sponsorships, partnerships, event support, or CSR activities could not be verified.";
+          ? "Sponsorship or partnership activity backed by retrieved source URLs."
+          : "Company profile and fit backed by retrieved source URLs.";
     }
   }
 
@@ -724,11 +702,6 @@ async function findSponsorContacts(state) {
 
           if (!contact) {
             console.log(`No suitable contact found: ${sponsor.companyName}`);
-            const nextFlags = [
-              ...(sponsor.unverifiedFlags || []),
-              "No suitable contact was found by Hunter or Tavily.",
-            ];
-
             return {
               ...sponsor,
               contactName: null,
@@ -740,18 +713,13 @@ async function findSponsorContacts(state) {
               contactPageUrl: null,
               contactSources: [],
               contactProvider: null,
-              unverifiedFlags: [...new Set(nextFlags)],
-              hasUnverifiedInfo: nextFlags.length > 0,
+              unverifiedFlags: [...new Set(sponsor.unverifiedFlags || [])],
+              hasUnverifiedInfo: (sponsor.unverifiedFlags || []).length > 0,
             };
           }
 
           const { resolvedWebsite, ...contactFields } = contact;
           const nextFlags = [...(sponsor.unverifiedFlags || [])];
-          if (contactFields.contactProvider === "Tavily") {
-            nextFlags.push(
-              "Contact information was gathered via Tavily from public sources and is not verified by Hunter."
-            );
-          }
 
           console.log(
             `Contact found via ${contactFields.contactProvider}: ${sponsor.companyName} | ${
@@ -774,10 +742,6 @@ async function findSponsorContacts(state) {
             `Contact lookup skipped for ${sponsor.companyName}:`,
             error.message
           );
-          const nextFlags = [
-            ...(sponsor.unverifiedFlags || []),
-            "Contact lookup could not be completed.",
-          ];
 
           return {
             ...sponsor,
@@ -790,8 +754,8 @@ async function findSponsorContacts(state) {
             contactPageUrl: null,
             contactSources: [],
             contactProvider: null,
-            unverifiedFlags: [...new Set(nextFlags)],
-            hasUnverifiedInfo: nextFlags.length > 0,
+            unverifiedFlags: [...new Set(sponsor.unverifiedFlags || [])],
+            hasUnverifiedInfo: (sponsor.unverifiedFlags || []).length > 0,
           };
         }
       })

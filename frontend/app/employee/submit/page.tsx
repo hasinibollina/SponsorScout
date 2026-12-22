@@ -13,6 +13,16 @@ import {
 } from "../../../lib/outreachStats";
 import { supabase } from "../../../lib/supabase";
 
+const SUPPORT_PLACEHOLDER_EMAIL_RE =
+  /^(support|help|care|customercare|orders?|billing|refunds?|noreply|no-reply)@/i;
+
+function isSupportPlaceholderEmail(email?: unknown): boolean {
+  return (
+    typeof email === "string" &&
+    SUPPORT_PLACEHOLDER_EMAIL_RE.test(email.trim())
+  );
+}
+
 type Sponsor = {
   id: string;
   company_name: string;
@@ -196,10 +206,15 @@ export default function EmployeeSubmitPage() {
       const data = await response.json();
 
       if (!response.ok || !data.success || !data.contact) {
+        const usableSavedEmail =
+          sponsor.contact_email && !isSupportPlaceholderEmail(sponsor.contact_email);
+        if (!usableSavedEmail && isSupportPlaceholderEmail(sponsor.contact_email)) {
+          setRecipient("");
+        }
         setContactStatus(
-          sponsor.contact_email
+          usableSavedEmail
             ? "Using saved sponsor contact details."
-            : "No Hunter contact found automatically. You can enter an email manually."
+            : "No sponsorship/marketing email found automatically. Please enter a verified contact email."
         );
         return null;
       }
@@ -214,20 +229,22 @@ export default function EmployeeSubmitPage() {
         contactProvider?: string | null;
       };
 
+      const fallbackEmail =
+        sponsor.contact_email && !isSupportPlaceholderEmail(sponsor.contact_email)
+          ? sponsor.contact_email
+          : "";
       const nextName =
         (forceRefresh ? found.contactName : sponsor.contact_name || found.contactName) ||
         "";
       const nextEmail =
-        (forceRefresh ? found.contactEmail : sponsor.contact_email || found.contactEmail) ||
+        (forceRefresh ? found.contactEmail : fallbackEmail || found.contactEmail) ||
         "";
       const nextWebsite = sponsor.website || found.website || "";
 
-      if (nextName) setContactName(nextName);
-      if (nextEmail) setRecipient(nextEmail);
-      if (found.contactPosition) setContactPosition(found.contactPosition);
-      if (found.verificationStatus) {
-        setVerificationStatus(found.verificationStatus);
-      }
+      setContactName(nextName);
+      setRecipient(nextEmail);
+      setContactPosition(found.contactPosition || "");
+      setVerificationStatus(found.verificationStatus || "");
       if (nextWebsite) setCompanyWebsite(nextWebsite);
 
       if (
@@ -305,17 +322,20 @@ export default function EmployeeSubmitPage() {
       getCachedDiscoveryContact(sponsor.company_name) ||
       fallbackDiscoveryContact;
 
-    const initialName = sponsor.contact_name || cached?.contactName || "";
-    const initialEmail = sponsor.contact_email || cached?.contactEmail || "";
-    const initialPosition = cached?.contactPosition || "";
-    const initialVerification = cached?.verificationStatus || "";
-    const initialWebsite = sponsor.website || cached?.website || "";
-    const initialCategory = sponsor.category || cached?.industry || "";
-    const initialFlags: string[] = Array.isArray(sponsor.unverified_flags)
-      ? sponsor.unverified_flags
-      : Array.isArray(cached?.unverifiedFlags)
-      ? cached.unverifiedFlags
-      : [];
+    const cleanSponsorEmail = !isSupportPlaceholderEmail(sponsor.contact_email)
+      ? sponsor.contact_email || ""
+      : "";
+    const cleanCachedEmail = !isSupportPlaceholderEmail(cached?.contactEmail)
+      ? (cached?.contactEmail as string) || ""
+      : "";
+
+    const initialName = sponsor.contact_name || (cached?.contactName as string) || "";
+    const initialEmail = cleanSponsorEmail || cleanCachedEmail || "";
+    const initialPosition = (cached?.contactPosition as string) || "";
+    const initialVerification = (cached?.verificationStatus as string) || "";
+    const initialWebsite = sponsor.website || (cached?.website as string) || "";
+    const initialCategory = sponsor.category || (cached?.industry as string) || "";
+    const initialFlags: string[] = [];
 
     setContactName(initialName);
     setRecipient(initialEmail);
@@ -608,7 +628,13 @@ export default function EmployeeSubmitPage() {
 
     try {
       let activeContactName = contactName.trim() || sponsor.contact_name || "";
-      let activeRecipient = recipient.trim() || sponsor.contact_email || "";
+      const savedSponsorEmail = !isSupportPlaceholderEmail(sponsor.contact_email)
+        ? sponsor.contact_email || ""
+        : "";
+      let activeRecipient =
+        (!isSupportPlaceholderEmail(recipient.trim()) ? recipient.trim() : "") ||
+        savedSponsorEmail ||
+        "";
       let activePosition = contactPosition.trim();
       let activeWebsite = companyWebsite.trim() || sponsor.website || "";
       let activeVerification = verificationStatus.trim();
@@ -1217,11 +1243,6 @@ export default function EmployeeSubmitPage() {
                     : "✨ Generate Initial Email with AI"}
                 </button>
 
-                <p className="mt-2 text-xs text-white/40">
-                  Tavily researches the company. Gemini writes only from verified
-                  research and flags any unverified details.
-                </p>
-
                 {generateError && (
                   <p className="mt-3 rounded-md border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
                     {generateError}
@@ -1237,19 +1258,6 @@ export default function EmployeeSubmitPage() {
                   <ul className="mt-2 list-disc space-y-1 pl-4 text-xs text-white/75">
                     {verifiedFactsUsed.map((fact, index) => (
                       <li key={index}>{fact}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {unverifiedFlags.length > 0 && (
-                <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-4">
-                  <h3 className="text-xs font-semibold text-amber-300">
-                    UNVERIFIED INFORMATION FLAGGED (NOT PRESENTED AS FACT)
-                  </h3>
-                  <ul className="mt-2 list-disc space-y-1 pl-4 text-xs text-amber-200/85">
-                    {unverifiedFlags.map((flag, index) => (
-                      <li key={index}>{flag}</li>
                     ))}
                   </ul>
                 </div>

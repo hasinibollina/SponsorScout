@@ -23,10 +23,13 @@ const IGNORED_EMAIL_DOMAINS = new Set([
 ]);
 
 const IGNORED_EMAIL_PREFIXES =
-  /^(noreply|no-reply|donotreply|do-not-reply|careers|jobs|hr|recruitment|privacy|legal|abuse|security|unsubscribe|mailer-daemon|postmaster|webmaster|copyright|dmca)$/i;
+  /^(noreply|no-reply|donotreply|do-not-reply|careers|jobs|hr|recruitment|privacy|legal|abuse|security|unsubscribe|mailer-daemon|postmaster|webmaster|copyright|dmca|support|help|care|customercare|service|orders?|billing|refunds?|returns?|shipping|complaints?|grievance|feedback|ticket|desk)$/i;
+
+const SPONSORSHIP_PRIORITY_PREFIXES =
+  /^(partnerships?|sponsorships?|sponsor|alliances|corporate|relations|events?|community|marketing|brand|bd|business|pr|media|press|csr|outreach)$/i;
 
 const GENERIC_EMAIL_PREFIXES =
-  /^(info|contact|hello|hi|support|help|sales|marketing|partnerships?|sponsorships?|sponsor|events?|community|corporate|relations|alliances|pr|media|press|bd|business|team|office|admin|enquiries|inquiries|outreach|connect|general|csr)$/i;
+  /^(info|contact|hello|hi|sales|partnerships?|sponsorships?|sponsor|events?|community|corporate|relations|alliances|marketing|pr|media|press|bd|business|team|office|admin|enquiries|inquiries|outreach|connect|general|csr|brand)$/i;
 
 const FREE_WEBMAIL_DOMAINS = new Set([
   "gmail.com",
@@ -193,6 +196,7 @@ function extractCandidateEmails(results, companyName, officialDomain) {
         isOfficialSource: publishedOnOfficialPage,
         matchesOfficialDomain: Boolean(matchesOfficialDomain),
         isGeneric: GENERIC_EMAIL_PREFIXES.test(localPart),
+        isPriorityPrefix: SPONSORSHIP_PRIORITY_PREFIXES.test(localPart),
       });
     }
   }
@@ -201,11 +205,13 @@ function extractCandidateEmails(results, companyName, officialDomain) {
     const scoreA =
       (a.matchesOfficialDomain ? 40 : 0) +
       (a.isOfficialSource ? 25 : 0) +
-      (!a.isGeneric ? 10 : 0);
+      (!a.isGeneric ? 20 : 0) +
+      (a.isPriorityPrefix ? 35 : 0);
     const scoreB =
       (b.matchesOfficialDomain ? 40 : 0) +
       (b.isOfficialSource ? 25 : 0) +
-      (!b.isGeneric ? 10 : 0);
+      (!b.isGeneric ? 20 : 0) +
+      (b.isPriorityPrefix ? 35 : 0);
     return scoreB - scoreA;
   });
 

@@ -125,8 +125,16 @@ async function fetchHunterDomainSearch(params, apiKey) {
   return null;
 }
 
+const IGNORED_HUNTER_PREFIXES =
+  /^(noreply|no-reply|donotreply|do-not-reply|support|help|care|customercare|service|orders?|billing|refunds?|returns?|shipping|careers?|jobs|hr|recruitment|privacy|legal|abuse|security|postmaster|webmaster)$/i;
+
 // Strict role/department relevance filter for Hunter contacts.
 function getContactCategory(contact) {
+  const localPart = String(contact?.value || "").split("@")[0].toLowerCase();
+  if (!localPart || IGNORED_HUNTER_PREFIXES.test(localPart)) {
+    return null;
+  }
+
   const details = `${contact.position || ""} ${
     contact.department || ""
   }`.toLowerCase();
@@ -146,6 +154,36 @@ function getContactCategory(contact) {
   return null;
 }
 
+function pickBestRelevantHunterContact(emails) {
+  const validContacts = (emails || []).filter(
+    (contact) => contact.value && contact.verification?.status === "valid"
+  );
+
+  const relevantContacts = validContacts
+    .map((contact) => ({
+      contact,
+      category: getContactCategory(contact),
+    }))
+    .filter((item) => item.category !== null);
+
+  if (relevantContacts.length === 0) {
+    return null;
+  }
+
+  const priority = {
+    "Sponsorship / Partnerships": 2,
+    "Marketing / Business Development": 1,
+  };
+
+  relevantContacts.sort((a, b) => {
+    const priDiff = priority[b.category] - priority[a.category];
+    if (priDiff !== 0) return priDiff;
+    return (Number(b.contact.confidence) || 0) - (Number(a.contact.confidence) || 0);
+  });
+
+  return relevantContacts[0];
+}
+
 async function searchSponsorContact(companyName, website = null) {
   const apiKey = process.env.HUNTER_API_KEY;
 
@@ -162,6 +200,12 @@ async function searchSponsorContact(companyName, website = null) {
 
   const queries = [];
   if (domain) {
+    queries.push({
+      type: "domain",
+      value: domain,
+      department: "marketing,management,executive,communication,sales",
+      contactType: "personal",
+    });
     queries.push({ type: "domain", value: domain });
   }
   queries.push({ type: "company", value: trimmedName });
@@ -173,19 +217,29 @@ async function searchSponsorContact(companyName, website = null) {
 
   let matchedResult = null;
   let allReturnedEmails = [];
+  let chosenMatch = null;
 
   for (const query of queries) {
     const params = new URLSearchParams({ limit: "10" });
     params.set(query.type, query.value);
+    if (query.department) params.set("department", query.department);
+    if (query.contactType) params.set("type", query.contactType);
 
     try {
       const result = await fetchHunterDomainSearch(params, apiKey);
       const emails = result?.data?.emails || [];
 
       if (emails.length > 0) {
-        matchedResult = result;
-        allReturnedEmails = emails;
-        break;
+        allReturnedEmails = [...allReturnedEmails, ...emails];
+        const candidateMatch = pickBestRelevantHunterContact(emails);
+        if (candidateMatch) {
+          matchedResult = result;
+          chosenMatch = candidateMatch;
+          break;
+        }
+        if (!matchedResult) {
+          matchedResult = result;
+        }
       }
     } catch (error) {
       if (error.status === 400 || error.status === 404) {
@@ -208,37 +262,18 @@ async function searchSponsorContact(companyName, website = null) {
     return null;
   }
 
-  // Strictly accept only Hunter-verified valid emails matching relevant roles/departments.
-  const validContacts = allReturnedEmails.filter(
-    (contact) => contact.value && contact.verification?.status === "valid"
-  );
+  if (!chosenMatch) {
+    chosenMatch = pickBestRelevantHunterContact(allReturnedEmails);
+  }
 
-  const relevantContacts = validContacts
-    .map((contact) => ({
-      contact,
-      category: getContactCategory(contact),
-    }))
-    .filter((item) => item.category !== null);
-
-  if (relevantContacts.length === 0) {
+  if (!chosenMatch) {
     console.log(
       `No suitable verified sponsorship/marketing contact found in Hunter for: ${companyName}`
     );
     return null;
   }
 
-  const priority = {
-    "Sponsorship / Partnerships": 2,
-    "Marketing / Business Development": 1,
-  };
-
-  relevantContacts.sort((a, b) => {
-    const priDiff = priority[b.category] - priority[a.category];
-    if (priDiff !== 0) return priDiff;
-    return (Number(b.contact.confidence) || 0) - (Number(a.contact.confidence) || 0);
-  });
-
-  const { contact, category } = relevantContacts[0];
+  const { contact, category } = chosenMatch;
   const resolvedDomain = matchedResult?.data?.domain || domain || null;
 
   return {
