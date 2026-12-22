@@ -10,7 +10,8 @@ export type NotificationType =
   | "communication_approved"
   | "communication_rejected"
   | "sponsor_status_changed"
-  | "upcoming_meeting";
+ | "upcoming_meeting"
+| "follow_up_reminder";
 
 export type NotificationRecord = {
   id: string;
@@ -80,6 +81,11 @@ export const NOTIFICATION_TYPE_META: Record<
     badgeClass: "border-teal-400/40 bg-teal-400/15 text-teal-300",
     group: "pipeline",
   },
+  follow_up_reminder: {
+  label: "Follow-up Reminder",
+  badgeClass: "border-amber-400/40 bg-amber-400/15 text-amber-300",
+  group: "pipeline",
+},
 };
 
 export function resolveNotificationTarget(item: NotificationRecord): string {
@@ -124,10 +130,10 @@ export function formatNotificationsLoadError(error: {
   }
   return msg;
 }
-
 export async function syncUpcomingMeetingReminders(): Promise<void> {
   await Promise.allSettled([
     supabase.rpc("sync_activity_notifications"),
     supabase.rpc("sync_upcoming_meeting_reminders"),
+    supabase.rpc("sync_follow_up_reminders"),
   ]);
 }

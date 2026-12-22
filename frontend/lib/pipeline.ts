@@ -4,6 +4,7 @@ export type PipelineStageKey =
   | "claim_requested"
   | "approved_assigned"
   | "contacted"
+  | "follow_up"
   | "interested"
   | "meeting_scheduled"
   | "negotiation"
@@ -55,37 +56,44 @@ export const PIPELINE_STAGES: PipelineStageMeta[] = [
     badgeClass: "border-sky-400/30 bg-sky-500/10 text-sky-300",
   },
   {
+  key: "follow_up",
+  label: "Follow-up",
+  order: 6,
+  color: "#fbbf24",
+  badgeClass: "border-amber-400/30 bg-amber-500/10 text-amber-300",
+},
+  {
     key: "interested",
     label: "Interested",
-    order: 6,
+    order: 7,
     color: "#34d399",
     badgeClass: "border-emerald-400/30 bg-emerald-500/10 text-emerald-300",
   },
   {
     key: "meeting_scheduled",
     label: "Meeting Scheduled",
-    order: 7,
+    order: 8,
     color: "#2dd4bf",
     badgeClass: "border-teal-400/30 bg-teal-500/10 text-teal-300",
   },
   {
     key: "negotiation",
     label: "Negotiation",
-    order: 8,
+    order: 9,
     color: "#f59e0b",
     badgeClass: "border-orange-400/30 bg-orange-500/10 text-orange-300",
   },
   {
     key: "successfully_closed",
     label: "Successfully Closed",
-    order: 9,
+    order: 10,
     color: "#10b981",
     badgeClass: "border-green-500/40 bg-green-500/15 text-green-300",
   },
   {
     key: "declined_lost",
     label: "Declined / Lost",
-    order: 10,
+    order: 11,
     color: "#ef4444",
     badgeClass: "border-red-500/40 bg-red-500/15 text-red-300",
   },
