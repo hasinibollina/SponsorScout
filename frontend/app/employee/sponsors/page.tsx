@@ -139,8 +139,7 @@ export default function EmployeeSponsorsPage() {
       void fetchInitialData();
 
       try {
-        const saved =
-          sessionStorage.getItem("sponsors") || localStorage.getItem("sponsors");
+        const saved = sessionStorage.getItem("sponsors");
         if (saved) {
           const parsed = JSON.parse(saved);
           if (Array.isArray(parsed)) {
@@ -255,6 +254,14 @@ export default function EmployeeSponsorsPage() {
         const resolvedCheckedAt =
           item.lastCheckedAt || new Date().toISOString();
 
+        const cleanContactEmail =
+          item.contactEmail &&
+          !/^(support|help|admin|noreply|no-reply)@/i.test(
+            item.contactEmail.trim()
+          )
+            ? item.contactEmail.trim()
+            : null;
+
         let insertResult = await supabase
           .from("sponsors")
           .insert({
@@ -262,7 +269,7 @@ export default function EmployeeSponsorsPage() {
             category: item.industry || null,
             website: item.website || null,
             contact_name: item.contactName || null,
-            contact_email: item.contactEmail || null,
+            contact_email: cleanContactEmail,
             verification_level: resolvedLevel,
             verification_summary: item.verificationSummary || null,
             evidence_items: item.evidenceItems || [],
@@ -736,68 +743,101 @@ export default function EmployeeSponsorsPage() {
 
         {newDiscoveredSponsors.length > 0 && (
           <section className="mb-8 rounded-lg border border-[#B7352D]/40 bg-[#181818] p-6">
-            <h2 className="text-xl font-semibold">
-              Discovered Sponsors (Prefilled via AI & Hunter)
-            </h2>
-            <p className="mt-1 text-sm text-white/50">
-              These companies and their Hunter contacts came from your recent AI
-              discovery. Save and request ownership in one click.
-            </p>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-semibold">
+                  Recent Discovery Results
+                </h2>
+                <p className="mt-1 text-sm text-white/50">
+                  Companies from your current session&apos;s AI search. Save and
+                  request ownership in one click.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  sessionStorage.removeItem("sponsors");
+                  setDiscoveredSponsors([]);
+                }}
+                className="rounded-md border border-white/15 px-3 py-1.5 text-xs text-white/70 hover:border-[#B7352D] hover:text-white"
+              >
+                Clear List
+              </button>
+            </div>
 
             <div className="mt-5 grid gap-4 md:grid-cols-2">
-              {newDiscoveredSponsors.map((item) => (
-                <article
-                  key={item.companyName}
-                  className="rounded-lg border border-white/10 bg-[#111] p-4"
-                >
-                  <h3 className="text-base font-semibold">
-                    {item.companyName}
-                  </h3>
-                  <p className="mt-1 text-xs text-white/50">
-                    {item.industry || "Category not specified"}
-                  </p>
-                  {item.website && (
-                    <p className="mt-1 break-all text-xs text-[#D65A50]">
-                      {item.website}
-                    </p>
-                  )}
+              {newDiscoveredSponsors.map((item) => {
+                const cleanEmail =
+                  item.contactEmail &&
+                  !/^(support|help|admin|noreply|no-reply)@/i.test(
+                    item.contactEmail.trim()
+                  )
+                    ? item.contactEmail
+                    : null;
 
-                  <div className="mt-3 space-y-1 text-xs text-white/75">
-                    <p>
-                      <span className="text-white/45">Verification:</span>{" "}
-                      <span className="capitalize text-amber-300">
-                        {(item.verificationLevel || "partially_verified").replaceAll(
-                          "_",
-                          " "
-                        )}
-                      </span>
-                      {item.lastCheckedAt
-                        ? ` · Checked ${new Date(
-                            item.lastCheckedAt
-                          ).toLocaleDateString()}`
-                        : ""}
-                    </p>
-                    <p>
-                      <span className="text-white/45">Contact:</span>{" "}
-                      {item.contactName || "Not listed"}
-                      {item.contactPosition ? ` (${item.contactPosition})` : ""}
-                    </p>
-                    <p>
-                      <span className="text-white/45">Email:</span>{" "}
-                      {item.contactEmail || "Will auto-lookup if available"}
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => importDiscoveredSponsor(item)}
-                    className="mt-4 rounded-md bg-[#B7352D] px-4 py-2 text-xs font-semibold hover:bg-[#8F2926] disabled:opacity-50"
+                return (
+                  <article
+                    key={item.companyName}
+                    className="rounded-lg border border-white/10 bg-[#111] p-4"
                   >
-                    {saving ? "Saving..." : "Save & Request Ownership"}
-                  </button>
-                </article>
-              ))}
+                    <h3 className="text-base font-semibold">
+                      {item.companyName}
+                    </h3>
+                    <p className="mt-1 text-xs text-white/50">
+                      {item.industry || "Category not specified"}
+                    </p>
+                    {item.website && (
+                      <p className="mt-1 break-all text-xs text-[#D65A50]">
+                        {item.website}
+                      </p>
+                    )}
+
+                    <div className="mt-3 space-y-1 text-xs text-white/75">
+                      <p>
+                        <span className="text-white/45">Profile:</span>{" "}
+                        <span
+                          className={
+                            item.verificationLevel === "verified"
+                              ? "text-green-300"
+                              : item.verificationLevel === "partially_verified"
+                              ? "text-blue-300"
+                              : "text-white/70"
+                          }
+                        >
+                          {item.verificationLevel === "verified"
+                            ? "Verified Sponsorship Evidence"
+                            : item.verificationLevel === "partially_verified"
+                            ? "Source-Backed Profile"
+                            : "General Fit Match"}
+                        </span>
+                        {item.lastCheckedAt
+                          ? ` · Checked ${new Date(
+                              item.lastCheckedAt
+                            ).toLocaleDateString()}`
+                          : ""}
+                      </p>
+                      <p>
+                        <span className="text-white/45">Contact:</span>{" "}
+                        {item.contactName || "Not listed"}
+                        {item.contactPosition ? ` (${item.contactPosition})` : ""}
+                      </p>
+                      <p>
+                        <span className="text-white/45">Email:</span>{" "}
+                        {cleanEmail || "Will auto-lookup if available"}
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => importDiscoveredSponsor(item)}
+                      className="mt-4 rounded-md bg-[#B7352D] px-4 py-2 text-xs font-semibold hover:bg-[#8F2926] disabled:opacity-50"
+                    >
+                      {saving ? "Saving..." : "Save & Request Ownership"}
+                    </button>
+                  </article>
+                );
+              })}
             </div>
           </section>
         )}
