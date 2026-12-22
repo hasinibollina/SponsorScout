@@ -122,23 +122,6 @@ export default function Home() {
               analyse, and rank potential sponsors so you can focus on building
               meaningful partnerships.
             </p>
-
-            <div className="mt-10 flex flex-col justify-center gap-4 sm:flex-row lg:justify-start">
-              <Link
-                id="discover"
-                href="/discover"
-                className="button-3d rounded-md bg-[#B7352D] px-8 py-4 text-sm font-semibold text-white transition hover:bg-[#8F2926]"
-              >
-                Discover Sponsors →
-              </Link>
-
-              <Link
-                href="#how-it-works"
-                className="button-3d rounded-md border border-white/20 px-8 py-4 text-sm font-semibold text-white transition hover:border-[#B7352D] hover:text-[#D65A50]"
-              >
-                Explore How It Works
-              </Link>
-            </div>
           </div>
 
           {/* 3D Sponsor Discovery Engine */}
@@ -276,10 +259,10 @@ export default function Home() {
             Let&apos;s find the right match for your event.
           </p>
           <Link
-            href="/discover"
+            href="/login"
             className="mt-8 inline-block rounded-md bg-[#B7352D] px-8 py-3 font-semibold transition hover:bg-[#8F2926]"
           >
-            Start Discovering →
+            Login to Start Discovering →
           </Link>
         </div>
       </section>

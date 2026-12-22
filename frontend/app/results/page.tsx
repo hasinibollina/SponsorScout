@@ -662,18 +662,6 @@ export default function ResultsPage() {
             </button>
           </div>
 
-          {/* Research notice */}
-          <div className="mt-9 rounded-md border border-[#B7352D]/40 bg-[#B7352D]/10 px-5 py-4">
-            <p className="text-sm leading-6 text-[#E58A82]">
-              <strong>Research notice:</strong> These are potential
-              sponsorship matches with illustrative match scores, not confirmed
-              sponsorship offers or company interest. Contacts are marked
-              Hunter Verified only when Hunter returns a valid verification
-              status; Tavily fallback contacts are publicly listed and not
-              verified by Hunter.
-            </p>
-          </div>
-
           {actionMessage && (
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-green-500/30 bg-green-500/10 px-5 py-4 text-sm text-green-300">
               <span>{actionMessage}</span>
@@ -819,7 +807,7 @@ export default function ResultsPage() {
                     </p>
 
                     <p className="mt-1 text-xs text-white/40">
-                      Illustrative match score
+                      Relevance score
                     </p>
 
                     <div className="mt-2 flex flex-col items-start gap-1 md:items-end">

@@ -2,11 +2,13 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { API_URL } from "../../lib/api";
-import { supabase } from "../../lib/supabase";  
+import { supabase } from "../../lib/supabase";
 
 export default function DiscoverPage() {
+  const router = useRouter();
   const [form, setForm] = useState({
     eventName: "",
     description: "",
@@ -19,7 +21,25 @@ export default function DiscoverPage() {
 
   const [needs, setNeeds] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
-const [error, setError] = useState("");
+  const [checkingAuth, setCheckingAuth] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    const timer = setTimeout(async () => {
+      const { data, error: authErr } = await supabase.auth.getUser();
+      if (!active) return;
+      if (authErr || !data.user) {
+        router.replace("/login");
+        return;
+      }
+      setCheckingAuth(false);
+    }, 0);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [router]);
 
   const sponsorshipOptions = [
     "Cash Sponsorship",
@@ -130,9 +150,9 @@ async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     sessionStorage.setItem("eventDetails", serializedEventDetails);
     localStorage.setItem("eventDetails", serializedEventDetails);
 
-    window.location.href = `/results?discoveryId=${encodeURIComponent(
-      savedDiscovery.id
-    )}`;
+    router.push(
+      `/results?discoveryId=${encodeURIComponent(savedDiscovery.id)}`
+    );
 
   } catch (err) {
     setError(
@@ -151,6 +171,14 @@ async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     "mt-2 w-full rounded-md border border-white/15 bg-[#181818] px-4 py-3 text-sm text-white outline-none transition placeholder:text-white/30 focus:border-[#B7352D]";
 
   const labelStyle = "text-sm font-medium text-white/80";
+
+  if (checkingAuth) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-[#111111] text-white">
+        Checking authentication...
+      </main>
+    );
+  }
 
   return (
     <main className="min-h-screen bg-[#111111] text-white">
@@ -189,7 +217,7 @@ async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
   <div className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-[750px] bg-gradient-to-b from-[#8F2926]/40 via-[#8F2926]/15 to-transparent" />
         <div className="mx-auto max-w-3xl">
           <p className="text-xs font-semibold tracking-[0.3em] text-[#B7352D]">
-            LET'S GET STARTED
+            LET&apos;S GET STARTED
           </p>
 
           <h1 className="mt-4 text-4xl font-bold md:text-5xl">
