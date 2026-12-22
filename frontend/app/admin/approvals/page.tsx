@@ -504,20 +504,6 @@ if (!token) {
                     </p>
                   </div>
 
-                  {approval.unverified_flags &&
-                    approval.unverified_flags.length > 0 && (
-                      <div className="mt-4 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3">
-                        <p className="text-xs font-semibold text-amber-300">
-                          UNVERIFIED INFORMATION FLAGGED
-                        </p>
-                        <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-amber-200/85">
-                          {approval.unverified_flags.map((flag, idx) => (
-                            <li key={idx}>{flag}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-
                   {approval.message && (
                     <div className="mt-5 rounded-lg bg-[#101010] p-4">
                       <p className="mb-2 text-xs font-semibold text-gray-400">

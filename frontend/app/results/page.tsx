@@ -453,13 +453,19 @@ export default function ResultsPage() {
     ) {
       return "Hunter Verified";
     }
+    if (
+      sponsor.contactProvider === "Hunter" &&
+      sponsor.verificationStatus === "accept_all"
+    ) {
+      return "Hunter Found (Accept-All Domain)";
+    }
     if (sponsor.verificationStatus === "publicly_listed") {
-      return "Publicly listed (Not verified by Hunter)";
+      return "Publicly Listed Business Contact";
     }
     if (sponsor.verificationStatus === "contact_page_only") {
-      return "Official contact page (No public email)";
+      return "Official Contact Page";
     }
-    return sponsor.verificationStatus || "Not found";
+    return "Unavailable";
   }
 
   function getVerificationBadge(sponsor: Sponsor) {
@@ -1115,23 +1121,28 @@ export default function ResultsPage() {
                       )}
 
                       <p className="text-sm">
-                        <span className="text-white/45">Verification status:</span>{" "}
+                        <span className="text-white/45">Status:</span>{" "}
                         {sponsor.contactProvider === "Hunter" &&
                         sponsor.verificationStatus === "valid" ? (
                           <span className="font-medium text-green-400">
                             ✓ Hunter Verified
                           </span>
+                        ) : sponsor.contactProvider === "Hunter" &&
+                          sponsor.verificationStatus === "accept_all" ? (
+                          <span className="font-medium text-sky-300">
+                            Hunter Found (Domain Catch-All)
+                          </span>
                         ) : sponsor.verificationStatus === "publicly_listed" ? (
-                          <span className="text-yellow-400">
-                            Publicly listed (Not verified by Hunter)
+                          <span className="text-emerald-300">
+                            Publicly Listed Business Contact
                           </span>
                         ) : sponsor.verificationStatus === "contact_page_only" ? (
                           <span className="text-blue-300">
-                            Official contact page (No public email published)
+                            Official Contact Page
                           </span>
                         ) : (
-                          <span className="text-yellow-400">
-                            Unverified
+                          <span className="text-white/55">
+                            Contact details unavailable
                           </span>
                         )}
                       </p>

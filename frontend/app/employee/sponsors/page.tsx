@@ -958,11 +958,21 @@ export default function EmployeeSponsorsPage() {
                     )}
 
                     <p className="mt-2 text-xs text-white/55">
-                      Verification:{" "}
-                      <span className="capitalize text-amber-300">
-                        {(
-                          sponsor.verification_level || "unverified"
-                        ).replaceAll("_", " ")}
+                      Profile:{" "}
+                      <span
+                        className={
+                          sponsor.verification_level === "verified"
+                            ? "text-green-300"
+                            : sponsor.verification_level === "partially_verified"
+                            ? "text-blue-300"
+                            : "text-white/70"
+                        }
+                      >
+                        {sponsor.verification_level === "verified"
+                          ? "Verified Sponsorship Evidence"
+                          : sponsor.verification_level === "partially_verified"
+                          ? "Source-Backed Profile"
+                          : "General Fit Match"}
                       </span>
                       {sponsor.last_checked_at
                         ? ` · Checked ${new Date(
@@ -1143,9 +1153,14 @@ function AssignedSponsorCard({
             : "Not yet verified"}
         </p>
 
-        {sponsor.verification_summary && (
-          <p className="text-xs text-white/70">{sponsor.verification_summary}</p>
-        )}
+        {sponsor.verification_summary &&
+          !/unverified|partially verified/i.test(
+            sponsor.verification_summary
+          ) && (
+            <p className="text-xs text-white/70">
+              {sponsor.verification_summary}
+            </p>
+          )}
 
         <div className="flex flex-wrap gap-1.5 pt-1">
           {(
@@ -1182,9 +1197,9 @@ function AssignedSponsorCard({
 
           if (filtered.length === 0) {
             return (
-              <p className="text-xs text-amber-200/80">
+              <p className="text-xs text-white/55">
                 {evidenceView === "confirmed"
-                  ? "No confirmed sponsorship, partnership, event support, or CSR evidence could be verified."
+                  ? "No past sponsorship records found in retrieved sources."
                   : "No evidence items recorded yet. Click Re-verify Evidence to check sources."}
               </p>
             );
