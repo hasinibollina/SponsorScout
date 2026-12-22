@@ -32,6 +32,7 @@ type SponsorRow = {
   response_notes?: string | null;
   last_contacted_at?: string | null;
   responded_at?: string | null;
+  next_followup_at?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -96,6 +97,7 @@ type PipelineCard = {
   latestActivity: string;
   latestTimestamp: string;
   notes?: string | null;
+  nextFollowupAt?: string | null;
   canUpdateStage: boolean;
   sourceKind: "sponsor" | "shortlist" | "discovery";
   discoveryId?: string;
@@ -118,10 +120,16 @@ export default function SponsorPipelinePage() {
   const [searchTerm, setSearchTerm] = useState("");
   const [stageTarget, setStageTarget] = useState<Record<string, string>>({});
   const [stageNote, setStageNote] = useState<Record<string, string>>({});
+  const [followupDate, setFollowupDate] = useState<Record<string, string>>({});
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [historyCard, setHistoryCard] = useState<PipelineCard | null>(null);
 
   const [loading, setLoading] = useState(true);
+  const [currentTime, setCurrentTime] = useState<number | null>(null);
+
+useEffect(() => {
+  setCurrentTime(Date.now());
+}, []);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
@@ -317,6 +325,7 @@ export default function SponsorPipelinePage() {
         latestActivity,
         latestTimestamp,
         notes: sponsor.response_notes,
+        nextFollowupAt: sponsor.next_followup_at,
         canUpdateStage,
         sourceKind: "sponsor",
       });
@@ -418,7 +427,42 @@ export default function SponsorPipelinePage() {
       return true;
     });
   }, [pipelineCards, searchTerm, employeeFilter]);
+  const followupGroups = useMemo(() => {
+  if (currentTime === null) {
+    return { overdue: [], dueToday: [], upcoming: [] };
+  }
 
+  const now = new Date(currentTime);
+  const startOfTomorrow = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + 1
+  );
+
+  const scheduled = filteredCards.filter(
+    (card) =>
+      card.sponsorId &&
+      card.nextFollowupAt &&
+      !Number.isNaN(new Date(card.nextFollowupAt).getTime()) &&
+      (role === "admin" || card.assignedEmployeeId === currentUserId)
+  );
+
+  const overdue = scheduled.filter(
+    (card) => new Date(card.nextFollowupAt!).getTime() < currentTime
+  );
+
+  const dueToday = scheduled.filter((card) => {
+    const date = new Date(card.nextFollowupAt!);
+    return date.getTime() >= currentTime && date < startOfTomorrow;
+  });
+
+  const upcoming = scheduled.filter(
+    (card) =>
+      new Date(card.nextFollowupAt!).getTime() >= startOfTomorrow.getTime()
+  );
+
+  return { overdue, dueToday, upcoming };
+}, [filteredCards, role, currentUserId, currentTime]);
   async function handleStageUpdate(card: PipelineCard) {
     if (!card.sponsorId) return;
 
@@ -454,6 +498,44 @@ export default function SponsorPipelinePage() {
     setStageTarget((prev) => ({ ...prev, [card.sponsorId!]: "" }));
     setStageNote((prev) => ({ ...prev, [card.sponsorId!]: "" }));
     await loadPipeline();
+  }
+  async function handleFollowupSave(card: PipelineCard) {
+    if (!card.sponsorId) return;
+
+    const selectedDate = followupDate[card.sponsorId] ?? "";
+
+    if (selectedDate && Number.isNaN(new Date(selectedDate).getTime())) {
+      setError("Please choose a valid follow-up date and time.");
+      return;
+    }
+
+    setUpdatingId(card.sponsorId);
+    setError("");
+    setSuccess("");
+
+    try {
+      const { error: updateError } = await supabase
+        .from("sponsors")
+        .update({
+          next_followup_at: selectedDate
+            ? new Date(selectedDate).toISOString()
+            : null,
+        })
+        .eq("id", card.sponsorId);
+
+      if (updateError) throw updateError;
+
+      setSuccess(
+        selectedDate
+          ? `Follow-up scheduled for ${card.companyName}.`
+          : `Follow-up cleared for ${card.companyName}.`
+      );
+      await loadPipeline();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save follow-up.");
+    } finally {
+      setUpdatingId(null);
+    }
   }
 
   async function logout() {
@@ -596,13 +678,74 @@ export default function SponsorPipelinePage() {
             pipeline stages
           </div>
         </div>
+          <section className="mt-8">
+  <h2 className="mb-4 text-xl font-semibold text-white">
+    Follow-up Overview
+  </h2>
 
+  <div className="grid gap-4 md:grid-cols-3">
+    {[
+      { title: "Overdue", items: followupGroups.overdue },
+      { title: "Due Today", items: followupGroups.dueToday },
+      { title: "Upcoming", items: followupGroups.upcoming },
+    ].map((group) => (
+      <div
+        key={group.title}
+        className="rounded-xl border border-white/10 bg-white/5 p-4"
+      >
+        <div className="mb-3 flex items-center justify-between">
+          <h3 className="font-semibold text-white">{group.title}</h3>
+          <span className="rounded-full bg-white/10 px-3 py-1 text-sm text-white">
+            {group.items.length}
+          </span>
+        </div>
+
+        {group.items.length === 0 ? (
+          <p className="text-sm text-gray-400">
+            No follow-ups in this category.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {group.items.slice(0, 5).map((card) => (
+              <div
+                key={card.key}
+                className="rounded-lg bg-black/20 p-3"
+              >
+                <p className="font-medium text-white">
+                  {card.companyName}
+                </p>
+                <p className="mt-1 text-xs text-gray-400">
+                  {new Date(card.nextFollowupAt!).toLocaleString()}
+                </p>
+                {role === "admin" && (
+                  <p className="mt-1 text-xs text-gray-400">
+                    Owner: {card.ownerLabel}
+                  </p>
+                )}
+              </div>
+            ))}
+
+            {group.items.length > 5 && (
+              <p className="text-xs text-gray-400">
+                +{group.items.length - 5} more
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+    ))}
+  </div>
+</section>
         {/* 10-Stage Kanban Pipeline Board */}
         <div className="mt-8 flex gap-4 overflow-x-auto pb-6">
           {PIPELINE_STAGES.map((stage) => {
-            const stageCards = filteredCards.filter(
-              (card) => card.stage === stage.key
-            );
+            const stageCards = filteredCards.filter((card) => {
+  if (stage.key === "follow_up") {
+    return Boolean(card.nextFollowupAt);
+  }
+
+  return card.stage === stage.key && !card.nextFollowupAt;
+});
 
             return (
               <div
@@ -666,6 +809,12 @@ export default function SponsorPipelinePage() {
                             <span className="text-gray-400">Activity: </span>
                             {card.latestActivity}
                           </p>
+                          {card.nextFollowupAt && (
+  <p className="mt-1 text-sm text-amber-400">
+    <span className="text-gray-400">Next follow-up: </span>
+    {new Date(card.nextFollowupAt).toLocaleString()}
+  </p>
+)}
 
                           <p className="mt-1 text-[11px] text-gray-500">
                             Updated:{" "}
@@ -736,7 +885,70 @@ export default function SponsorPipelinePage() {
                                     : "Claim & Admin approval required before advancing."}
                                 </p>
                               )}
+{card.canUpdateStage && (
+  <div className="space-y-2 border-t border-white/10 pt-3">
+    <label className="block text-gray-300">
+      Schedule next follow-up
+    </label>
 
+    <input
+      type="datetime-local"
+      value={
+        followupDate[card.sponsorId!] ??
+        (card.nextFollowupAt
+          ? new Date(
+              new Date(card.nextFollowupAt).getTime() -
+              new Date(card.nextFollowupAt).getTimezoneOffset() * 60000
+            ).toISOString().slice(0, 16)
+          : "")
+      }
+onChange={(event) => {
+  console.log("DATE CHANGE FIRED:", event.currentTarget.value);
+        const value = event.currentTarget.value;
+        setFollowupDate((previous) => ({
+          ...previous,
+          [card.sponsorId as string]: value,
+        }));
+      }}
+      onInput={(event) => {
+        const value = event.currentTarget.value;
+        setFollowupDate((previous) => ({
+          ...previous,
+          [card.sponsorId as string]: value,
+        }));
+      }}
+      className="w-full rounded border border-white/15 bg-[#111] p-2 text-xs text-white"
+    />
+
+    <button
+      type="button"
+      disabled={updatingId === card.sponsorId}
+      onClick={() => void handleFollowupSave(card)}
+      className="w-full rounded bg-[#B7352D] py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+    >
+      Save Follow-up
+    </button>
+    {card.nextFollowupAt && (
+  <button
+    type="button"
+    disabled={updatingId === card.sponsorId}
+    onClick={() => {
+      setFollowupDate((previous) => ({
+        ...previous,
+        [card.sponsorId!]: "",
+      }));
+      void handleFollowupSave({
+        ...card,
+        nextFollowupAt: null,
+      });
+    }}
+    className="w-full rounded border border-emerald-500/40 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-50"
+  >
+    Mark as Completed
+  </button>
+)}
+  </div>
+)}
                               <button
                                 type="button"
                                 onClick={() => setHistoryCard(card)}
