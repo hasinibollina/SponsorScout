@@ -1,10 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import NotificationsBell from "../../components/NotificationsBell";
+import ScheduleMeetingModal from "../../components/ScheduleMeetingModal";
+import { CalendarSponsor } from "../../lib/calendar";
 import { syncUpcomingMeetingReminders } from "../../lib/notifications";
+import { syncSponsorRepliesFromBackend } from "../../lib/replySync";
 import { supabase } from "../../lib/supabase";
 import {
   PIPELINE_STAGES,
@@ -124,6 +127,9 @@ export default function SponsorPipelinePage() {
   const [followupDate, setFollowupDate] = useState<Record<string, string>>({});
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [historyCard, setHistoryCard] = useState<PipelineCard | null>(null);
+  const [syncingReplies, setSyncingReplies] = useState(false);
+  const [scheduleModalSponsorId, setScheduleModalSponsorId] = useState("");
+  const hasAutoSyncedRef = useRef(false);
 
   const [loading, setLoading] = useState(true);
   const [currentTime, setCurrentTime] = useState<number | null>(null);
@@ -226,6 +232,48 @@ export default function SponsorPipelinePage() {
 
     setLoading(false);
   }, [router]);
+
+  const handleSyncReplies = useCallback(
+    async (silent = false) => {
+      setSyncingReplies(true);
+      const syncRes = await syncSponsorRepliesFromBackend();
+      setSyncingReplies(false);
+
+      if (syncRes && syncRes.updatedSponsors.length > 0) {
+        await syncUpcomingMeetingReminders();
+        const summary = syncRes.updatedSponsors
+          .map(
+            (u) =>
+              `${u.companyName} → ${u.status.replaceAll("_", " ")} (after ${u.stageLabel})`
+          )
+          .join(" · ");
+        setSuccess(`Auto-synced email replies: ${summary}`);
+        await fetchPipelineData();
+
+        const interestedMatch = syncRes.updatedSponsors.find(
+          (u) => u.status === "interested"
+        );
+        if (interestedMatch) {
+          setScheduleModalSponsorId(interestedMatch.sponsorId);
+        }
+      } else if (!silent && syncRes) {
+        setSuccess(
+          `Checked ${syncRes.checkedEmails} recent inbox emails — no new sponsor replies yet.`
+        );
+      }
+    },
+    [fetchPipelineData]
+  );
+
+  useEffect(() => {
+    if (!hasAutoSyncedRef.current && sponsors.length > 0) {
+      hasAutoSyncedRef.current = true;
+      const timer = setTimeout(() => {
+        void handleSyncReplies(true);
+      }, 0);
+      return () => clearTimeout(timer);
+    }
+  }, [sponsors.length, handleSyncReplies]);
 
   const loadPipeline = useCallback(async () => {
     setError("");
@@ -651,13 +699,23 @@ export default function SponsorPipelinePage() {
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void loadPipeline()}
-            className="rounded-lg border border-[#B7352D] px-4 py-2 text-sm font-semibold hover:bg-[#B7352D]"
-          >
-            Refresh Pipeline
-          </button>
+          <div className="flex flex-wrap gap-3">
+            <button
+              type="button"
+              disabled={syncingReplies}
+              onClick={() => void handleSyncReplies(false)}
+              className="rounded-lg border border-emerald-500/40 px-4 py-2 text-sm font-semibold text-emerald-300 hover:bg-emerald-500/15 disabled:opacity-50"
+            >
+              {syncingReplies ? "Checking Replies..." : "↻ Sync Email Replies"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadPipeline()}
+              className="rounded-lg border border-[#B7352D] px-4 py-2 text-sm font-semibold hover:bg-[#B7352D]"
+            >
+              Refresh Pipeline
+            </button>
+          </div>
         </div>
 
         {error && (
@@ -982,13 +1040,16 @@ onChange={(event) => {
 )}
   </div>
 )}
-                              {card.rawStatus === "interested" && card.canUpdateStage && (
-                                <Link
-                                  href={`/calendar?sponsorId=${card.sponsorId}`}
+                              {card.rawStatus === "interested" && card.canUpdateStage && card.sponsorId && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setScheduleModalSponsorId(card.sponsorId!)
+                                  }
                                   className="block w-full rounded border border-emerald-500/40 bg-emerald-500/10 py-1.5 text-center text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20"
                                 >
-                                  Arrange Meeting →
-                                </Link>
+                                  Select Meeting Date →
+                                </button>
                               )}
                               <button
                                 type="button"
@@ -1137,6 +1198,34 @@ onChange={(event) => {
             </div>
           </div>
         )}
+        <ScheduleMeetingModal
+          key={scheduleModalSponsorId || "closed"}
+          open={Boolean(scheduleModalSponsorId)}
+          sponsors={sponsors.map(
+            (s): CalendarSponsor => ({
+              id: s.id,
+              company_name: s.company_name,
+              category: s.category,
+              status: s.status,
+              assigned_employee_id: s.assigned_employee_id,
+              contact_name: s.contact_name,
+              contact_email: s.contact_email,
+              response_notes: s.response_notes,
+              followup_count: Number(
+                (s as unknown as { followup_count?: number | null }).followup_count ?? 0
+              ),
+            })
+          )}
+          initialSponsorId={scheduleModalSponsorId}
+          employeeNameMap={profileNameMap}
+          onClose={() => setScheduleModalSponsorId("")}
+          onScheduled={async () => {
+            setSuccess(
+              "Meeting arranged! Sponsor moved to Meeting Scheduled and notification sent."
+            );
+            await loadPipeline();
+          }}
+        />
       </section>
     </main>
   );

@@ -16,6 +16,7 @@ const {
 } = require("./services/meetingservice");
 const { sendOutreachEmail } = require("./services/emailservice");
 const { isHunterQuotaExhausted } = require("./services/hunterservice");
+const { syncSponsorRepliesFromInbox } = require("./services/replysyncservice");
 
 
 const app = express();
@@ -833,6 +834,48 @@ emailOutcomeUncertain = true;
     return res.status(500).json({
       success: false,
       message: error.message || "Could not send outreach email."
+    });
+  }
+});
+
+// Automatically inspect Gmail inbox replies, classify via Gemini, and update sponsor statuses
+app.post("/api/outreach/sync-replies", async (req, res) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    return res.status(401).json({
+      success: false,
+      message: "Authorization token is required."
+    });
+  }
+
+  try {
+    const userClient = createUserSupabaseClient(authHeader);
+    const { data: authData, error: authError } = await userClient.auth.getUser();
+    if (authError || !authData.user) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid or expired session."
+      });
+    }
+
+    const { data: profile } = await userClient
+      .from("profiles")
+      .select("role")
+      .eq("id", authData.user.id)
+      .single();
+
+    const result = await syncSponsorRepliesFromInbox({
+      userClient,
+      userId: authData.user.id,
+      isAdmin: profile?.role === "admin"
+    });
+
+    return res.json(result);
+  } catch (error) {
+    console.error("Automatic reply sync failed:", error.message);
+    return res.status(500).json({
+      success: false,
+      message: error.message || "Could not sync sponsor email replies."
     });
   }
 });

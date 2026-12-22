@@ -1,10 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import NotificationsBell from "../../../components/NotificationsBell";
+import ScheduleMeetingModal from "../../../components/ScheduleMeetingModal";
 import { API_URL } from "../../../lib/api";
+import { CalendarSponsor } from "../../../lib/calendar";
 import { syncUpcomingMeetingReminders } from "../../../lib/notifications";
+import {
+  extractOutreachStageLabel,
+  syncSponsorRepliesFromBackend,
+} from "../../../lib/replySync";
 import { supabase } from "../../../lib/supabase";
 
 type EvidenceItem = {
@@ -77,8 +83,47 @@ export default function EmployeeSponsorsPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [lookingUp, setLookingUp] = useState(false);
+  const [syncingReplies, setSyncingReplies] = useState(false);
+  const [scheduleModalSponsorId, setScheduleModalSponsorId] = useState("");
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const hasAutoSyncedRef = useRef(false);
+
+  async function applyAutoReplySync(uid: string) {
+    setSyncingReplies(true);
+    const syncResult = await syncSponsorRepliesFromBackend();
+    setSyncingReplies(false);
+
+    if (syncResult && syncResult.updatedSponsors.length > 0) {
+      await syncUpcomingMeetingReminders();
+      const { data: refreshedAssigned } = await supabase
+        .from("sponsors")
+        .select("*")
+        .eq("assigned_employee_id", uid)
+        .order("company_name");
+
+      if (refreshedAssigned) {
+        setAssignedSponsors(refreshedAssigned);
+      }
+
+      const summaryText = syncResult.updatedSponsors
+        .map(
+          (u) =>
+            `${u.companyName} → ${u.status.replaceAll("_", " ")} (after ${u.stageLabel})`
+        )
+        .join(" · ");
+      setSuccess(`Auto-synced email replies: ${summaryText}`);
+
+      const interestedMatch = syncResult.updatedSponsors.find(
+        (u) => u.status === "interested"
+      );
+      if (interestedMatch) {
+        setScheduleModalSponsorId(interestedMatch.sponsorId);
+      }
+    }
+
+    return syncResult;
+  }
 
   const fetchInitialData = useCallback(async () => {
     const { data: auth, error: authError } =
@@ -127,6 +172,11 @@ export default function EmployeeSponsorsPage() {
     setAssignedSponsors(assignedData || []);
     setClaims(claimData || []);
     setLoading(false);
+
+    if (!hasAutoSyncedRef.current && (assignedData || []).length > 0) {
+      hasAutoSyncedRef.current = true;
+      void applyAutoReplySync(auth.user.id);
+    }
   }, [router]);
 
   const loadData = useCallback(async () => {
@@ -721,7 +771,25 @@ export default function EmployeeSponsorsPage() {
                 onClick={() => router.push("/employee/submit")}
                 className="text-sm text-white/80 hover:text-[#D65A50] hover:underline"
               >
-                Go to Outreach & Email Generator →
+                Go to Outreach &amp; Email Generator →
+              </button>
+
+              <button
+                type="button"
+                disabled={syncingReplies}
+                onClick={async () => {
+                  if (!userId) return;
+                  setError("");
+                  const res = await applyAutoReplySync(userId);
+                  if (res && res.syncedCount === 0) {
+                    setSuccess(
+                      `Checked ${res.checkedEmails} recent inbox emails — no new sponsor replies yet.`
+                    );
+                  }
+                }}
+                className="text-sm font-medium text-emerald-300 hover:underline disabled:opacity-50"
+              >
+                {syncingReplies ? "Checking Replies..." : "↻ Sync Email Replies"}
               </button>
             </div>
           </div>
@@ -938,13 +1006,39 @@ export default function EmployeeSponsorsPage() {
                     router.push(`/employee/submit?sponsorId=${sponsor.id}`)
                   }
                   onScheduleMeeting={() =>
-                    router.push(`/calendar?sponsorId=${sponsor.id}`)
+                    setScheduleModalSponsorId(sponsor.id)
                   }
                 />
               ))}
             </div>
           )}
         </section>
+
+        <ScheduleMeetingModal
+          key={scheduleModalSponsorId || "closed"}
+          open={Boolean(scheduleModalSponsorId)}
+          sponsors={assignedSponsors.map(
+            (s): CalendarSponsor => ({
+              id: s.id,
+              company_name: s.company_name,
+              category: s.category,
+              status: s.status,
+              assigned_employee_id: s.assigned_employee_id ?? userId,
+              contact_name: s.contact_name,
+              contact_email: s.contact_email,
+              response_notes: s.response_notes,
+              followup_count: s.followup_count,
+            })
+          )}
+          initialSponsorId={scheduleModalSponsorId}
+          onClose={() => setScheduleModalSponsorId("")}
+          onScheduled={async () => {
+            setSuccess(
+              "Meeting arranged! Sponsor moved to Meeting Scheduled and notification sent."
+            );
+            await loadData();
+          }}
+        />
 
         <section className="mb-8">
           <h2 className="mb-4 text-xl font-semibold">
@@ -1155,7 +1249,36 @@ function AssignedSponsorCard({
       <div className="mt-2 flex flex-wrap gap-3 text-xs text-white/60">
         <span>Status: {sponsor.status.replaceAll("_", " ")}</span>
         <span>Follow-ups: {sponsor.followup_count ?? 0} / 2</span>
+        {(() => {
+          const stageLabel = extractOutreachStageLabel(
+            sponsor.response_notes,
+            sponsor.followup_count
+          );
+          return stageLabel &&
+            ["interested", "ready_to_sponsor", "declined", "meeting_scheduled"].includes(
+              sponsor.status
+            ) ? (
+            <span className="text-emerald-300">
+              Replied after: {stageLabel}
+            </span>
+          ) : null;
+        })()}
       </div>
+
+      {sponsor.status === "interested" && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-500/40 bg-emerald-500/10 p-3">
+          <p className="text-xs font-medium text-emerald-200">
+            Sponsor is Interested! Select a date to arrange the meeting.
+          </p>
+          <button
+            type="button"
+            onClick={onScheduleMeeting}
+            className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+          >
+            Select Meeting Date →
+          </button>
+        </div>
+      )}
 
       {/* Verification & Evidence Tracking Section */}
       <div className="mt-4 space-y-2 rounded-md border border-white/10 bg-[#111] p-3">
@@ -1347,43 +1470,45 @@ function AssignedSponsorCard({
         </div>
       </div>
 
-      <div className="mt-5 space-y-3 border-t border-white/10 pt-4">
-        <p className="text-sm font-semibold">
-          Sponsor response tracker
-        </p>
+      <details className="mt-5 border-t border-white/10 pt-4">
+        <summary className="cursor-pointer text-xs font-semibold text-white/70 hover:text-white">
+          Auto-synced from email replies · Manual override (phone / off-platform)
+        </summary>
 
-        <select
-          value={responseStatus}
-          onChange={(e) => setResponseStatus(e.target.value)}
-          className="w-full rounded-md border border-white/15 bg-[#111] p-2.5 text-sm text-white"
-        >
-          <option value="not_contacted">Not Contacted</option>
-          <option value="contacted">Contacted (Awaiting Reply)</option>
-          <option value="follow_up">Follow-up Needed</option>
-          <option value="interested">Interested</option>
-          <option value="ready_to_sponsor">Ready to Sponsor</option>
-          <option value="declined">Declined</option>
-        </select>
+        <div className="mt-3 space-y-3">
+          <select
+            value={responseStatus}
+            onChange={(e) => setResponseStatus(e.target.value)}
+            className="w-full rounded-md border border-white/15 bg-[#111] p-2.5 text-sm text-white"
+          >
+            <option value="not_contacted">Not Contacted</option>
+            <option value="contacted">Contacted (Awaiting Reply)</option>
+            <option value="follow_up">Follow-up Needed</option>
+            <option value="interested">Interested</option>
+            <option value="ready_to_sponsor">Ready to Sponsor</option>
+            <option value="declined">Declined</option>
+          </select>
 
-        <textarea
-          value={responseNotes}
-          onChange={(e) => setResponseNotes(e.target.value)}
-          rows={2}
-          placeholder="Record sponsor reply, commitment details, or reason for declining..."
-          className="w-full rounded-md border border-white/15 bg-[#111] p-2.5 text-sm text-white"
-        />
+          <textarea
+            value={responseNotes}
+            onChange={(e) => setResponseNotes(e.target.value)}
+            rows={2}
+            placeholder="Record sponsor reply, commitment details, or reason for declining..."
+            className="w-full rounded-md border border-white/15 bg-[#111] p-2.5 text-sm text-white"
+          />
 
-        <button
-          type="button"
-          disabled={saving}
-          onClick={() =>
-            onSaveResponse(sponsor.id, responseStatus, responseNotes)
-          }
-          className="rounded-md border border-emerald-500/50 px-4 py-2 text-sm text-emerald-300 hover:bg-emerald-500/15 disabled:opacity-50"
-        >
-          {saving ? "Saving..." : "Save Sponsor Response"}
-        </button>
-      </div>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() =>
+              onSaveResponse(sponsor.id, responseStatus, responseNotes)
+            }
+            className="rounded-md border border-emerald-500/50 px-4 py-2 text-sm text-emerald-300 hover:bg-emerald-500/15 disabled:opacity-50"
+          >
+            {saving ? "Saving..." : "Save Manual Update"}
+          </button>
+        </div>
+      </details>
     </article>
   );
 }

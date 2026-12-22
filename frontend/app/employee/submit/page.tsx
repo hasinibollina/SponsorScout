@@ -1,16 +1,22 @@
 
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import NotificationsBell from "../../../components/NotificationsBell";
+import ScheduleMeetingModal from "../../../components/ScheduleMeetingModal";
 import { API_URL } from "../../../lib/api";
+import { CalendarSponsor } from "../../../lib/calendar";
 import { syncUpcomingMeetingReminders } from "../../../lib/notifications";
 import {
   DailyOutreachStats,
   fetchDailyOutreachStats,
 } from "../../../lib/outreachStats";
+import {
+  extractOutreachStageLabel,
+  syncSponsorRepliesFromBackend,
+} from "../../../lib/replySync";
 import { supabase } from "../../../lib/supabase";
 
 const SUPPORT_PLACEHOLDER_EMAIL_RE =
@@ -109,6 +115,9 @@ export default function EmployeeSubmitPage() {
   const [responseStatus, setResponseStatus] = useState("not_contacted");
   const [responseNotes, setResponseNotes] = useState("");
   const [savingResponse, setSavingResponse] = useState(false);
+  const [syncingReplies, setSyncingReplies] = useState(false);
+  const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
+  const hasAutoSyncedRef = useRef(false);
 
   const [loading, setLoading] = useState(true);
   const [lookingUpContact, setLookingUpContact] = useState(false);
@@ -508,6 +517,41 @@ export default function EmployeeSubmitPage() {
         loadedRequests,
         matchedDiscoveryContact,
         matchedEventDetails?.eventName || ""
+      );
+    }
+
+    if (!hasAutoSyncedRef.current && loadedSponsors.length > 0) {
+      hasAutoSyncedRef.current = true;
+      void handleReplySync(true);
+    }
+  }
+
+  async function handleReplySync(silent = false) {
+    setSyncingReplies(true);
+    const syncRes = await syncSponsorRepliesFromBackend();
+    setSyncingReplies(false);
+
+    if (syncRes && syncRes.updatedSponsors.length > 0) {
+      await syncUpcomingMeetingReminders();
+      const summaryText = syncRes.updatedSponsors
+        .map(
+          (u) =>
+            `${u.companyName} → ${u.status.replaceAll("_", " ")} (after ${u.stageLabel})`
+        )
+        .join(" · ");
+      setSuccess(`Auto-synced email replies: ${summaryText}`);
+      await loadData();
+
+      const interestedMatch = syncRes.updatedSponsors.find(
+        (u) => u.status === "interested"
+      );
+      if (interestedMatch) {
+        setSelectedSponsor(interestedMatch.sponsorId);
+        setScheduleModalOpen(true);
+      }
+    } else if (!silent && syncRes) {
+      setSuccess(
+        `Checked ${syncRes.checkedEmails} recent inbox emails — no new sponsor replies yet.`
       );
     }
   }
@@ -943,6 +987,15 @@ export default function EmployeeSubmitPage() {
               Dashboard
             </Link>
 
+            <button
+              type="button"
+              disabled={syncingReplies}
+              onClick={() => void handleReplySync(false)}
+              className="rounded-md border border-emerald-500/40 px-4 py-2 text-sm text-emerald-300 hover:bg-emerald-500/15 disabled:opacity-50"
+            >
+              {syncingReplies ? "Checking Replies..." : "↻ Sync Email Replies"}
+            </button>
+
             <NotificationsBell />
 
             <button
@@ -1371,58 +1424,121 @@ export default function EmployeeSubmitPage() {
 
         {selectedSponsor && activeSponsor && (
           <section className={`${pageStyle} mb-8`}>
-            <h2 className="mb-2 text-xl font-semibold">
-              Track Sponsor Response — {activeSponsor.company_name}
-            </h2>
-            <p className="mb-4 text-xs text-white/45">
-              Update the sponsor&apos;s response status in the database (interested,
-              ready to sponsor, declined, etc.).
-            </p>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-semibold">
+                  Sponsor Response — {activeSponsor.company_name}
+                </h2>
+                <p className="mt-1 text-xs text-white/50">
+                  Status is auto-filled from sponsor email replies (including
+                  which follow-up triggered the response).
+                </p>
+              </div>
+              <span className="rounded-full border border-white/15 px-3 py-1 text-xs capitalize text-white/80">
+                Status: {activeSponsor.status.replaceAll("_", " ")}
+                {extractOutreachStageLabel(
+                  activeSponsor.response_notes,
+                  activeSponsor.followup_count
+                )
+                  ? ` · ${extractOutreachStageLabel(
+                      activeSponsor.response_notes,
+                      activeSponsor.followup_count
+                    )}`
+                  : ""}
+              </span>
+            </div>
 
-            <div className="space-y-4">
-              <select
-                value={responseStatus}
-                onChange={(e) => setResponseStatus(e.target.value)}
-                className="w-full rounded-md border border-white/15 bg-[#111] p-3 text-sm text-white"
-              >
-                <option value="not_contacted">Not Contacted</option>
-                <option value="contacted">Contacted (Awaiting Reply)</option>
-                <option value="follow_up">Follow-up Needed</option>
-                <option value="interested">Interested</option>
-                <option value="ready_to_sponsor">Ready to Sponsor</option>
-                <option value="declined">Declined</option>
-              </select>
+            {activeSponsor.response_notes && (
+              <p className="mt-3 rounded-md border border-white/10 bg-[#111] p-3 text-xs text-white/80">
+                {activeSponsor.response_notes}
+              </p>
+            )}
 
-              <textarea
-                value={responseNotes}
-                onChange={(e) => setResponseNotes(e.target.value)}
-                rows={3}
-                placeholder="Record sponsor response details, offered tier/amount, or next steps..."
-                className="w-full rounded-md border border-white/15 bg-[#111] p-3 text-sm text-white"
-              />
+            {activeSponsor.status === "interested" && (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-4">
+                <div>
+                  <p className="text-sm font-semibold text-emerald-300">
+                    Sponsor is Interested!
+                  </p>
+                  <p className="mt-0.5 text-xs text-emerald-200/80">
+                    Select a date and time now to schedule the sponsor meeting.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setScheduleModalOpen(true)}
+                  className="rounded-md bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
+                >
+                  Select Meeting Date →
+                </button>
+              </div>
+            )}
 
-              <div className="flex flex-wrap items-center gap-3">
+            <details className="mt-4 border-t border-white/10 pt-4">
+              <summary className="cursor-pointer text-xs font-semibold text-white/70 hover:text-white">
+                Manual response override (if sponsor replied by call or outside email)
+              </summary>
+
+              <div className="mt-3 space-y-4">
+                <select
+                  value={responseStatus}
+                  onChange={(e) => setResponseStatus(e.target.value)}
+                  className="w-full rounded-md border border-white/15 bg-[#111] p-3 text-sm text-white"
+                >
+                  <option value="not_contacted">Not Contacted</option>
+                  <option value="contacted">Contacted (Awaiting Reply)</option>
+                  <option value="follow_up">Follow-up Needed</option>
+                  <option value="interested">Interested</option>
+                  <option value="ready_to_sponsor">Ready to Sponsor</option>
+                  <option value="declined">Declined</option>
+                </select>
+
+                <textarea
+                  value={responseNotes}
+                  onChange={(e) => setResponseNotes(e.target.value)}
+                  rows={3}
+                  placeholder="Record sponsor response details, offered tier/amount, or next steps..."
+                  className="w-full rounded-md border border-white/15 bg-[#111] p-3 text-sm text-white"
+                />
+
                 <button
                   type="button"
                   disabled={savingResponse}
                   onClick={saveSelectedSponsorResponse}
                   className="rounded-md border border-emerald-500/50 px-5 py-2.5 text-sm font-semibold text-emerald-300 hover:bg-emerald-500/15 disabled:opacity-50"
                 >
-                  {savingResponse ? "Saving..." : "Save Sponsor Response"}
+                  {savingResponse ? "Saving..." : "Save Manual Update"}
                 </button>
-
-                {activeSponsor.status === "interested" && (
-                  <Link
-                    href={`/calendar?sponsorId=${activeSponsor.id}`}
-                    className="rounded-md bg-emerald-600/20 border border-emerald-500/40 px-5 py-2.5 text-sm font-semibold text-emerald-300 hover:bg-emerald-600/30"
-                  >
-                    Arrange Meeting on Calendar →
-                  </Link>
-                )}
               </div>
-            </div>
+            </details>
           </section>
         )}
+
+        <ScheduleMeetingModal
+          key={`${selectedSponsor}-${scheduleModalOpen ? "open" : "closed"}`}
+          open={scheduleModalOpen}
+          sponsors={sponsors.map(
+            (s): CalendarSponsor => ({
+              id: s.id,
+              company_name: s.company_name,
+              category: s.category,
+              status: s.status,
+              assigned_employee_id: userId,
+              contact_name: s.contact_name,
+              contact_email: s.contact_email,
+              response_notes: s.response_notes,
+              followup_count: s.followup_count,
+            })
+          )}
+          initialSponsorId={selectedSponsor}
+          onClose={() => setScheduleModalOpen(false)}
+          onScheduled={async () => {
+            setSuccess(
+              "Meeting arranged! Sponsor moved to Meeting Scheduled and Calendar notification sent."
+            );
+            await loadData();
+          }}
+        />
 
         <section className={pageStyle}>
           <h2 className="mb-5 text-xl font-semibold">
