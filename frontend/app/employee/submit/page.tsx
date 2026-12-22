@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import NotificationsBell from "../../../components/NotificationsBell";
 import { API_URL } from "../../../lib/api";
+import { syncUpcomingMeetingReminders } from "../../../lib/notifications";
 import {
   DailyOutreachStats,
   fetchDailyOutreachStats,
@@ -842,10 +843,26 @@ export default function EmployeeSubmitPage() {
       if (fallbackError) {
         setError(fallbackError.message);
       } else {
+        if (["interested", "ready_to_sponsor", "declined"].includes(responseStatus)) {
+          await supabase
+            .from("sponsors")
+            .update({ next_followup_at: null })
+            .eq("id", selectedSponsor)
+            .eq("assigned_employee_id", userId);
+        }
+        await syncUpcomingMeetingReminders();
         setSuccess("Sponsor response status updated.");
         await loadData();
       }
     } else {
+      if (["interested", "ready_to_sponsor", "declined"].includes(responseStatus)) {
+        await supabase
+          .from("sponsors")
+          .update({ next_followup_at: null })
+          .eq("id", selectedSponsor)
+          .eq("assigned_employee_id", userId);
+      }
+      await syncUpcomingMeetingReminders();
       setSuccess("Sponsor response saved to database.");
       await loadData();
     }
@@ -1376,14 +1393,25 @@ export default function EmployeeSubmitPage() {
                 className="w-full rounded-md border border-white/15 bg-[#111] p-3 text-sm text-white"
               />
 
-              <button
-                type="button"
-                disabled={savingResponse}
-                onClick={saveSelectedSponsorResponse}
-                className="rounded-md border border-emerald-500/50 px-5 py-2.5 text-sm font-semibold text-emerald-300 hover:bg-emerald-500/15 disabled:opacity-50"
-              >
-                {savingResponse ? "Saving..." : "Save Sponsor Response"}
-              </button>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  disabled={savingResponse}
+                  onClick={saveSelectedSponsorResponse}
+                  className="rounded-md border border-emerald-500/50 px-5 py-2.5 text-sm font-semibold text-emerald-300 hover:bg-emerald-500/15 disabled:opacity-50"
+                >
+                  {savingResponse ? "Saving..." : "Save Sponsor Response"}
+                </button>
+
+                {activeSponsor.status === "interested" && (
+                  <Link
+                    href={`/calendar?sponsorId=${activeSponsor.id}`}
+                    className="rounded-md bg-emerald-600/20 border border-emerald-500/40 px-5 py-2.5 text-sm font-semibold text-emerald-300 hover:bg-emerald-600/30"
+                  >
+                    Arrange Meeting on Calendar →
+                  </Link>
+                )}
+              </div>
             </div>
           </section>
         )}

@@ -129,8 +129,9 @@ export function mapSponsorToPipelineStage(sponsor: {
     case "shortlisted":
       return "approved_assigned";
     case "contacted":
-    case "follow_up":
       return "contacted";
+    case "follow_up":
+      return "follow_up";
     case "interested":
       return "interested";
     case "meeting_scheduled":

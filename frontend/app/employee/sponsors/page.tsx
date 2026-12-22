@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import NotificationsBell from "../../../components/NotificationsBell";
 import { API_URL } from "../../../lib/api";
+import { syncUpcomingMeetingReminders } from "../../../lib/notifications";
 import { supabase } from "../../../lib/supabase";
 
 type EvidenceItem = {
@@ -79,9 +80,7 @@ export default function EmployeeSponsorsPage() {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
-  async function loadData() {
-    setError("");
-
+  const fetchInitialData = useCallback(async () => {
     const { data: auth, error: authError } =
       await supabase.auth.getUser();
 
@@ -128,24 +127,33 @@ export default function EmployeeSponsorsPage() {
     setAssignedSponsors(assignedData || []);
     setClaims(claimData || []);
     setLoading(false);
-  }
+  }, [router]);
+
+  const loadData = useCallback(async () => {
+    setError("");
+    await fetchInitialData();
+  }, [fetchInitialData]);
 
   useEffect(() => {
-    loadData();
+    const timer = setTimeout(() => {
+      void fetchInitialData();
 
-    try {
-      const saved =
-        sessionStorage.getItem("sponsors") || localStorage.getItem("sponsors");
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          setDiscoveredSponsors(parsed);
+      try {
+        const saved =
+          sessionStorage.getItem("sponsors") || localStorage.getItem("sponsors");
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) {
+            setDiscoveredSponsors(parsed);
+          }
         }
+      } catch {
+        // Ignore invalid cached discovery data
       }
-    } catch {
-      // Ignore invalid cached discovery data
-    }
-  }, []);
+    }, 0);
+
+    return () => clearTimeout(timer);
+  }, [fetchInitialData]);
 
   async function lookupContactWithHunter(
     companyNameValue: string,
@@ -497,10 +505,26 @@ export default function EmployeeSponsorsPage() {
       if (fallbackError) {
         setError(fallbackError.message);
       } else {
+        if (["interested", "ready_to_sponsor", "declined"].includes(responseStatus)) {
+          await supabase
+            .from("sponsors")
+            .update({ next_followup_at: null })
+            .eq("id", sponsorId)
+            .eq("assigned_employee_id", userId);
+        }
+        await syncUpcomingMeetingReminders();
         setSuccess("Sponsor response status saved!");
         await loadData();
       }
     } else {
+      if (["interested", "ready_to_sponsor", "declined"].includes(responseStatus)) {
+        await supabase
+          .from("sponsors")
+          .update({ next_followup_at: null })
+          .eq("id", sponsorId)
+          .eq("assigned_employee_id", userId);
+      }
+      await syncUpcomingMeetingReminders();
       setSuccess("Sponsor response & notes recorded in database!");
       await loadData();
     }
@@ -1016,10 +1040,13 @@ function AssignedSponsorCard({
   const [cardNotice, setCardNotice] = useState("");
 
   useEffect(() => {
-    setName(sponsor.contact_name || "");
-    setEmail(sponsor.contact_email || "");
-    setResponseStatus(sponsor.status || "not_contacted");
-    setResponseNotes(sponsor.response_notes || "");
+    const timer = setTimeout(() => {
+      setName(sponsor.contact_name || "");
+      setEmail(sponsor.contact_email || "");
+      setResponseStatus(sponsor.status || "not_contacted");
+      setResponseNotes(sponsor.response_notes || "");
+    }, 0);
+    return () => clearTimeout(timer);
   }, [
     sponsor.contact_name,
     sponsor.contact_email,

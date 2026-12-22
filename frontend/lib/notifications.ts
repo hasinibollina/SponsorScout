@@ -109,6 +109,8 @@ export function resolveNotificationTarget(item: NotificationRecord): string {
         : "/employee/submit";
     case "sponsor_status_changed":
       return "/pipeline";
+    case "follow_up_reminder":
+      return "/pipeline";
     case "upcoming_meeting":
       return "/calendar";
     default:

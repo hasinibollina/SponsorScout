@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { API_URL } from "../lib/api";
+import { syncUpcomingMeetingReminders } from "../lib/notifications";
 import { supabase } from "../lib/supabase";
 import {
   CalendarSponsor,
@@ -139,6 +140,33 @@ export default function ScheduleMeetingModal({
           throw new Error(insertError.message);
         }
       }
+
+      // Advance sponsor from 'interested' to 'meeting_scheduled' and clear pending follow-up schedule
+      const { error: stageRpcError } = await supabase.rpc(
+        "update_sponsor_pipeline_stage",
+        {
+          p_sponsor_id: selectedSponsor.id,
+          p_new_status: "meeting_scheduled",
+          p_notes: agreedFactors.trim() || null,
+        }
+      );
+
+      if (stageRpcError) {
+        await supabase
+          .from("sponsors")
+          .update({
+            status: "meeting_scheduled",
+            next_followup_at: null,
+          })
+          .eq("id", selectedSponsor.id);
+      } else {
+        await supabase
+          .from("sponsors")
+          .update({ next_followup_at: null })
+          .eq("id", selectedSponsor.id);
+      }
+
+      await syncUpcomingMeetingReminders();
 
       await onScheduled();
       onClose();

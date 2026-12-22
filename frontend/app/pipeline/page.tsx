@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import NotificationsBell from "../../components/NotificationsBell";
+import { syncUpcomingMeetingReminders } from "../../lib/notifications";
 import { supabase } from "../../lib/supabase";
 import {
   PIPELINE_STAGES,
@@ -127,9 +128,12 @@ export default function SponsorPipelinePage() {
   const [loading, setLoading] = useState(true);
   const [currentTime, setCurrentTime] = useState<number | null>(null);
 
-useEffect(() => {
-  setCurrentTime(Date.now());
-}, []);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setCurrentTime(Date.now());
+    }, 0);
+    return () => clearTimeout(timer);
+  }, []);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
@@ -492,6 +496,24 @@ useEffect(() => {
       return;
     }
 
+    if (
+      [
+        "interested",
+        "meeting_scheduled",
+        "negotiation",
+        "ready_to_sponsor",
+        "successfully_closed",
+        "declined",
+      ].includes(nextStatus)
+    ) {
+      await supabase
+        .from("sponsors")
+        .update({ next_followup_at: null })
+        .eq("id", card.sponsorId);
+    }
+
+    await syncUpcomingMeetingReminders();
+
     setSuccess(
       `${card.companyName} moved to ${STATUS_LABELS[nextStatus] || nextStatus} and logged to audit trail.`
     );
@@ -524,6 +546,8 @@ useEffect(() => {
         .eq("id", card.sponsorId);
 
       if (updateError) throw updateError;
+
+      await syncUpcomingMeetingReminders();
 
       setSuccess(
         selectedDate
@@ -739,13 +763,22 @@ useEffect(() => {
         {/* 10-Stage Kanban Pipeline Board */}
         <div className="mt-8 flex gap-4 overflow-x-auto pb-6">
           {PIPELINE_STAGES.map((stage) => {
+            const preInterestFollowupStages = new Set<PipelineStageKey>([
+              "approved_assigned",
+              "contacted",
+              "follow_up",
+            ]);
             const stageCards = filteredCards.filter((card) => {
-  if (stage.key === "follow_up") {
-    return Boolean(card.nextFollowupAt);
-  }
+              const hasScheduledFollowup =
+                Boolean(card.nextFollowupAt) &&
+                preInterestFollowupStages.has(card.stage);
 
-  return card.stage === stage.key && !card.nextFollowupAt;
-});
+              if (stage.key === "follow_up") {
+                return card.stage === "follow_up" || hasScheduledFollowup;
+              }
+
+              return card.stage === stage.key && !hasScheduledFollowup;
+            });
 
             return (
               <div
@@ -949,6 +982,14 @@ onChange={(event) => {
 )}
   </div>
 )}
+                              {card.rawStatus === "interested" && card.canUpdateStage && (
+                                <Link
+                                  href={`/calendar?sponsorId=${card.sponsorId}`}
+                                  className="block w-full rounded border border-emerald-500/40 bg-emerald-500/10 py-1.5 text-center text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20"
+                                >
+                                  Arrange Meeting →
+                                </Link>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => setHistoryCard(card)}
