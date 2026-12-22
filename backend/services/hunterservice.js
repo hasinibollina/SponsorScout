@@ -1,4 +1,9 @@
 const HUNTER_API_URL = "https://api.hunter.io/v2/domain-search";
+const CACHE_TTL_MS = 30 * 60 * 1000;
+const QUOTA_COOLDOWN_MS = 5 * 60 * 1000;
+
+const hunterResultCache = new Map();
+let hunterQuotaExhaustedUntil = 0;
 
 const BLOCKED_DOMAINS = new Set([
   "linkedin.com",
@@ -37,6 +42,9 @@ const BLOCKED_DOMAINS = new Set([
   "devfolio.co",
   "unstop.com",
 ]);
+
+const IGNORED_HUNTER_PREFIXES =
+  /^(noreply|no-reply|donotreply|do-not-reply|support|help|care|customercare|service|orders?|billing|refunds?|returns?|shipping|complaints?|grievance|feedback|careers?|jobs|hr|recruitment|privacy|legal|abuse|security|postmaster|webmaster|hostmaster|admin)$/i;
 
 function isBlockedDomain(hostname) {
   const normalized = hostname.replace(/^www\./, "").toLowerCase();
@@ -85,7 +93,20 @@ function cleanCompanyNameForLookup(companyName) {
     .trim();
 }
 
+function isHunterQuotaExhausted() {
+  return Date.now() < hunterQuotaExhaustedUntil;
+}
+
 async function fetchHunterDomainSearch(params, apiKey) {
+  if (isHunterQuotaExhausted()) {
+    const err = new Error(
+      "Hunter API monthly search quota exhausted; using Tavily fallback."
+    );
+    err.status = 429;
+    err.isQuotaExhausted = true;
+    throw err;
+  }
+
   const maxAttempts = 2;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -103,9 +124,30 @@ async function fetchHunterDomainSearch(params, apiKey) {
       result = {};
     }
 
-    if (response.status === 429 && attempt < maxAttempts) {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-      continue;
+    if (response.status === 429) {
+      const errId = String(result.errors?.[0]?.id || "").toLowerCase();
+      const errDetails = String(result.errors?.[0]?.details || "").toLowerCase();
+      const isPlanLimit =
+        errId === "too_many_requests" ||
+        errDetails.includes("billing") ||
+        errDetails.includes("plan") ||
+        errDetails.includes("limit for the number of searches");
+
+      if (isPlanLimit) {
+        hunterQuotaExhaustedUntil = Date.now() + QUOTA_COOLDOWN_MS;
+        const quotaErr = new Error(
+          result.errors?.[0]?.details ||
+            "Hunter API search limit reached for the current billing period."
+        );
+        quotaErr.status = 429;
+        quotaErr.isQuotaExhausted = true;
+        throw quotaErr;
+      }
+
+      if (attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        continue;
+      }
     }
 
     if (!response.ok) {
@@ -125,19 +167,19 @@ async function fetchHunterDomainSearch(params, apiKey) {
   return null;
 }
 
-const IGNORED_HUNTER_PREFIXES =
-  /^(noreply|no-reply|donotreply|do-not-reply|support|help|care|customercare|service|orders?|billing|refunds?|returns?|shipping|careers?|jobs|hr|recruitment|privacy|legal|abuse|security|postmaster|webmaster)$/i;
-
-// Strict role/department relevance filter for Hunter contacts.
+/**
+ * Classifies a Hunter contact by outreach role/department relevance while
+ * rejecting customer-support, operational, and unrelated addresses.
+ */
 function getContactCategory(contact) {
   const localPart = String(contact?.value || "").split("@")[0].toLowerCase();
   if (!localPart || IGNORED_HUNTER_PREFIXES.test(localPart)) {
     return null;
   }
 
-  const details = `${contact.position || ""} ${
-    contact.department || ""
-  }`.toLowerCase();
+  const department = String(contact.department || "").toLowerCase();
+  const position = String(contact.position || "").toLowerCase();
+  const details = `${position} ${department}`;
 
   if (
     /sponsor|sponsorship|partnership|alliances|corporate relations/.test(details)
@@ -146,42 +188,84 @@ function getContactCategory(contact) {
   }
 
   if (
-    /marketing|business development|community|brand|events/.test(details)
+    /marketing|business development|community|brand|events|csr|public relations|\bpr\b|communications/.test(
+      details
+    ) ||
+    department === "marketing" ||
+    department === "communication"
   ) {
     return "Marketing / Business Development";
+  }
+
+  const isPersonal = Boolean(contact.first_name || contact.last_name);
+  const confidence = Number(contact.confidence) || 0;
+  if (
+    isPersonal &&
+    confidence >= 70 &&
+    /founder|co-founder|chief executive|\bceo\b|\bcmo\b|\bcro\b|vp|vice president|director|head of/.test(
+      position
+    ) &&
+    ["management", "executive", "communication", "marketing", "sales"].includes(
+      department || "executive"
+    )
+  ) {
+    return "Executive / Leadership";
   }
 
   return null;
 }
 
-function pickBestRelevantHunterContact(emails) {
-  const validContacts = (emails || []).filter(
-    (contact) => contact.value && contact.verification?.status === "valid"
-  );
+function getVerificationRank(status) {
+  if (status === "valid") return 2;
+  if (status === "accept_all") return 1;
+  return 0;
+}
 
-  const relevantContacts = validContacts
+function pickBestRelevantHunterContact(emails) {
+  const usable = (emails || []).filter((contact) => {
+    if (!contact?.value) return false;
+    const status = contact.verification?.status;
+    if (status === "invalid" || status === "disposable" || status === "webmail") {
+      return false;
+    }
+    const confidence = Number(contact.confidence) || 0;
+    // Accept Hunter 'valid' contacts directly, or high-confidence personal 'accept_all' domains
+    if (status === "valid") return true;
+    return (
+      status === "accept_all" &&
+      confidence >= 85 &&
+      Boolean(contact.first_name || contact.last_name)
+    );
+  });
+
+  const relevant = usable
     .map((contact) => ({
       contact,
       category: getContactCategory(contact),
+      verificationRank: getVerificationRank(contact.verification?.status),
     }))
     .filter((item) => item.category !== null);
 
-  if (relevantContacts.length === 0) {
+  if (relevant.length === 0) {
     return null;
   }
 
   const priority = {
-    "Sponsorship / Partnerships": 2,
-    "Marketing / Business Development": 1,
+    "Sponsorship / Partnerships": 3,
+    "Marketing / Business Development": 2,
+    "Executive / Leadership": 1,
   };
 
-  relevantContacts.sort((a, b) => {
+  relevant.sort((a, b) => {
     const priDiff = priority[b.category] - priority[a.category];
     if (priDiff !== 0) return priDiff;
+    if (b.verificationRank !== a.verificationRank) {
+      return b.verificationRank - a.verificationRank;
+    }
     return (Number(b.contact.confidence) || 0) - (Number(a.contact.confidence) || 0);
   });
 
-  return relevantContacts[0];
+  return relevant[0];
 }
 
 async function searchSponsorContact(companyName, website = null) {
@@ -197,54 +281,46 @@ async function searchSponsorContact(companyName, website = null) {
 
   const trimmedName = companyName.trim();
   const domain = extractCompanyDomain(website);
+  const cacheKey = domain || `company:${trimmedName.toLowerCase()}`;
 
+  const cachedEntry = hunterResultCache.get(cacheKey);
+  if (cachedEntry && Date.now() - cachedEntry.timestamp < CACHE_TTL_MS) {
+    return cachedEntry.value;
+  }
+
+  // Conserve Hunter billing credits: make at most 1 domain query when domain is known,
+  // or fall back to clean company name only when no domain is available.
   const queries = [];
   if (domain) {
-    queries.push({
-      type: "domain",
-      value: domain,
-      department: "marketing,management,executive,communication,sales",
-      contactType: "personal",
-    });
     queries.push({ type: "domain", value: domain });
-  }
-  queries.push({ type: "company", value: trimmedName });
-
-  const cleanedName = cleanCompanyNameForLookup(trimmedName);
-  if (cleanedName && cleanedName.toLowerCase() !== trimmedName.toLowerCase()) {
-    queries.push({ type: "company", value: cleanedName });
+  } else {
+    const cleanedName = cleanCompanyNameForLookup(trimmedName);
+    queries.push({
+      type: "company",
+      value: cleanedName && cleanedName.length >= 2 ? cleanedName : trimmedName,
+    });
   }
 
   let matchedResult = null;
   let allReturnedEmails = [];
-  let chosenMatch = null;
 
   for (const query of queries) {
     const params = new URLSearchParams({ limit: "10" });
     params.set(query.type, query.value);
-    if (query.department) params.set("department", query.department);
-    if (query.contactType) params.set("type", query.contactType);
 
     try {
       const result = await fetchHunterDomainSearch(params, apiKey);
       const emails = result?.data?.emails || [];
 
       if (emails.length > 0) {
-        allReturnedEmails = [...allReturnedEmails, ...emails];
-        const candidateMatch = pickBestRelevantHunterContact(emails);
-        if (candidateMatch) {
-          matchedResult = result;
-          chosenMatch = candidateMatch;
-          break;
-        }
-        if (!matchedResult) {
-          matchedResult = result;
-        }
+        matchedResult = result;
+        allReturnedEmails = emails;
+        break;
       }
     } catch (error) {
       if (error.status === 400 || error.status === 404) {
         console.warn(
-          `Hunter lookup (${query.type}=${query.value}) returned ${error.status}, trying fallback...`
+          `Hunter lookup (${query.type}=${query.value}) returned ${error.status}.`
         );
         continue;
       }
@@ -259,31 +335,30 @@ async function searchSponsorContact(companyName, website = null) {
 
   if (allReturnedEmails.length === 0) {
     console.log(`Hunter returned no emails for: ${companyName}`);
+    hunterResultCache.set(cacheKey, { value: null, timestamp: Date.now() });
     return null;
   }
 
-  if (!chosenMatch) {
-    chosenMatch = pickBestRelevantHunterContact(allReturnedEmails);
-  }
-
+  const chosenMatch = pickBestRelevantHunterContact(allReturnedEmails);
   if (!chosenMatch) {
     console.log(
       `No suitable verified sponsorship/marketing contact found in Hunter for: ${companyName}`
     );
+    hunterResultCache.set(cacheKey, { value: null, timestamp: Date.now() });
     return null;
   }
 
   const { contact, category } = chosenMatch;
   const resolvedDomain = matchedResult?.data?.domain || domain || null;
 
-  return {
+  const formatted = {
     contactName: contact.first_name
       ? `${contact.first_name} ${contact.last_name || ""}`.trim()
       : contact.last_name || null,
     contactEmail: contact.value,
     contactPosition: contact.position || null,
     contactDepartment: contact.department || null,
-    verificationStatus: contact.verification.status,
+    verificationStatus: contact.verification?.status || "unknown",
     contactMatchType: category,
     contactPageUrl: null,
     contactSources: (contact.sources || [])
@@ -293,6 +368,9 @@ async function searchSponsorContact(companyName, website = null) {
     contactProvider: "Hunter",
     resolvedWebsite: resolvedDomain ? `https://${resolvedDomain}` : null,
   };
+
+  hunterResultCache.set(cacheKey, { value: formatted, timestamp: Date.now() });
+  return formatted;
 }
 
 module.exports = {
@@ -300,4 +378,5 @@ module.exports = {
   extractCompanyDomain,
   isBlockedDomain,
   getContactCategory,
+  isHunterQuotaExhausted,
 };

@@ -214,6 +214,8 @@ export default function EmployeeSubmitPage() {
         setContactStatus(
           usableSavedEmail
             ? "Using saved sponsor contact details."
+            : data.hunterQuotaExhausted
+            ? "Hunter Free quota is exhausted (0 remaining). Update HUNTER_API_KEY or enter a verified email manually."
             : "No sponsorship/marketing email found automatically. Please enter a verified contact email."
         );
         return null;

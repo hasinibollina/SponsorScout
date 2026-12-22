@@ -15,6 +15,7 @@ const {
   validateMeetingInput
 } = require("./services/meetingservice");
 const { sendOutreachEmail } = require("./services/emailservice");
+const { isHunterQuotaExhausted } = require("./services/hunterservice");
 
 
 const app = express();
@@ -226,7 +227,10 @@ app.post("/api/contacts/lookup", async (req, res) => {
       return res.json({
         success: true,
         contact: null,
-        message: "No contact found for this company."
+        hunterQuotaExhausted: isHunterQuotaExhausted(),
+        message: isHunterQuotaExhausted()
+          ? "Hunter API monthly quota reached (50/50) and no public email was found via Tavily."
+          : "No contact found for this company."
       });
     }
 
@@ -234,6 +238,7 @@ app.post("/api/contacts/lookup", async (req, res) => {
 
     return res.json({
       success: true,
+      hunterQuotaExhausted: isHunterQuotaExhausted(),
       contact: {
         ...contactFields,
         website: website || resolvedWebsite || null
