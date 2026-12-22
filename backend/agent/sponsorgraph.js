@@ -10,6 +10,88 @@ const {
   isBlockedDomain,
 } = require("../services/hunterservice");
 
+/**
+ * Parses Gemini text output into JSON, stripping markdown fences, surrounding
+ * prose, and trailing commas; recovers individual items if an array is malformed.
+ */
+function parseGeminiJson(rawText, expectType = "array") {
+  const withoutFences = String(rawText || "")
+    .replace(/```json/gi, "")
+    .replace(/```/g, "")
+    .trim();
+
+  const tryParse = (text) => {
+    try {
+      return JSON.parse(text);
+    } catch {
+      const noTrailingCommas = text.replace(/,\s*([}\]])/g, "$1");
+      return JSON.parse(noTrailingCommas);
+    }
+  };
+
+  try {
+    return tryParse(withoutFences);
+  } catch {
+    const openChar = expectType === "object" ? "{" : "[";
+    const closeChar = expectType === "object" ? "}" : "]";
+    const startIdx = withoutFences.indexOf(openChar);
+    const endIdx = withoutFences.lastIndexOf(closeChar);
+
+    if (startIdx !== -1 && endIdx > startIdx) {
+      const sliced = withoutFences.slice(startIdx, endIdx + 1);
+      try {
+        return tryParse(sliced);
+      } catch {
+        // Fall through to object recovery for arrays
+      }
+    }
+
+    if (expectType === "array") {
+      const recovered = [];
+      let depth = 0;
+      let inString = false;
+      let escaped = false;
+      let objStart = -1;
+
+      for (let i = 0; i < withoutFences.length; i++) {
+        const ch = withoutFences[i];
+        if (inString) {
+          if (escaped) {
+            escaped = false;
+          } else if (ch === "\\") {
+            escaped = true;
+          } else if (ch === '"') {
+            inString = false;
+          }
+          continue;
+        }
+        if (ch === '"') {
+          inString = true;
+        } else if (ch === "{") {
+          if (depth === 0) objStart = i;
+          depth++;
+        } else if (ch === "}" && depth > 0) {
+          depth--;
+          if (depth === 0 && objStart !== -1) {
+            try {
+              recovered.push(tryParse(withoutFences.slice(objStart, i + 1)));
+            } catch {
+              // Skip single corrupted object instead of failing whole batch
+            }
+            objStart = -1;
+          }
+        }
+      }
+
+      if (recovered.length > 0) {
+        return recovered;
+      }
+    }
+
+    throw new SyntaxError("Unable to parse valid JSON from Gemini output.");
+  }
+}
+
 // Node 1: Plan sponsor searches
 async function planSearches(state) {
   const event = state.event;
@@ -43,9 +125,7 @@ Return ONLY a valid JSON array containing 5 search query strings.
 
     const response = await analyzeWithGemini(prompt);
 
-    const searchQueries = JSON.parse(
-      response.replace(/```json|```/g, "").trim()
-    );
+    const searchQueries = parseGeminiJson(response, "array");
 
     if (
       !Array.isArray(searchQueries) ||
@@ -201,12 +281,24 @@ IMPORTANT:
 
     const response = await analyzeWithGemini(prompt);
 
-    const cleanedResponse = response
-      .replace(/```json/gi, "")
-      .replace(/```/g, "")
-      .trim();
-
-    const batchSponsors = JSON.parse(cleanedResponse);
+    let batchSponsors;
+    try {
+      batchSponsors = parseGeminiJson(response, "array");
+    } catch (parseErr) {
+      console.warn(
+        `Sponsor analysis: Batch ${i + 1} returned malformed JSON (${parseErr.message}). Retrying once...`
+      );
+      const retryResponse = await analyzeWithGemini(prompt);
+      try {
+        batchSponsors = parseGeminiJson(retryResponse, "array");
+      } catch (retryErr) {
+        console.error(
+          `Sponsor analysis: Skipping batch ${i + 1} due to unparseable JSON:`,
+          retryErr.message
+        );
+        continue;
+      }
+    }
 
     if (!Array.isArray(batchSponsors)) {
       throw new Error(
@@ -851,11 +943,7 @@ RULES:
 `;
 
   const response = await analyzeWithGemini(prompt);
-  const cleaned = response
-    .replace(/```json/gi, "")
-    .replace(/```/g, "")
-    .trim();
-  const parsed = JSON.parse(cleaned);
+  const parsed = parseGeminiJson(response, "object");
 
   return buildVerifiedSponsorRecord(parsed, allResults, checkedAt);
 }
