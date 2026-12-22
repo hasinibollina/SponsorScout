@@ -447,6 +447,7 @@ export default function AdminAnalyticsPage() {
       claim_requested: 0,
       approved_assigned: 0,
       contacted: 0,
+      follow_up: 0,
       interested: 0,
       meeting_scheduled: 0,
       negotiation: 0,
