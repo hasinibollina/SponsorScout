@@ -167,3 +167,5 @@ Finally, **Meeting Calendar, Real-Time Notifications, and Admin Analytics** tie 
 ---
 
 **SponsorScout AI** — *Discover Smarter. Connect Better.*
+
+Developed by Hasini and Sahithi.
