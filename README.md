@@ -210,20 +210,4 @@ The frontend runs at **http://localhost:3000**. Start the backend first so disco
 
 ---
 
-## 9. Common Problems & Security Notes
-
-| Message / Issue | Cause and Fix |
-| :--- | :--- |
-| `permission denied for table audit_logs` | Run `supabase/migrations/202612140001_fix_audit_logs_and_analytics_permissions.sql` in Supabase SQL Editor. |
-| `404` on `sync_activity_notifications` / `sync_upcoming_meeting_reminders` or missing tables | Run `202612100006`, `202612110001`, and `202612220001` in order in Supabase SQL Editor (then reload PostgREST schema cache). |
-| `403 Forbidden` inserting into `discovery_searches` | Run `supabase/migrations/202612100004_discovery_history_and_shortlists.sql` to grant `authenticated` privileges and RLS policies. |
-| `Email sending is currently disabled` | Set `EMAIL_SENDING_ENABLED=true` in `backend/.env` (or Render env vars) and restart the backend. |
-| Resend error: `You can only send testing emails to your own email address` | Verify a custom domain at `resend.com/domains` and update `RESEND_FROM_EMAIL`, or configure `GMAIL_USER` + `GMAIL_APP_PASSWORD` to send via Gmail SMTP. |
-| Hunter returns `429` (`0` searches remaining) | Free Hunter keys allow 50 searches/month; Tavily fallback handles contact lookup automatically until the quota resets or another key is configured. |
-| Vercel error: `Output Directory "Default" was not found` | Ensure Vercel **Root Directory** is `frontend` and `frontend/vercel.json` is present (`"outputDirectory": ".next"`). |
-
-**Security:** `.env` and `.env.local` files are git-ignored — never commit API keys or `service_role` credentials. All database mutations from client and backend services execute through user-scoped Supabase JWTs and PostgreSQL RLS/trigger safeguards.
-
----
-
 **SponsorScout AI** — *Discover Smarter. Connect Better.*
